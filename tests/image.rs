@@ -70,14 +70,21 @@ fn dwm_hints_do_not_trim_a_solid_square_window() {
 }
 
 #[test]
-fn translucent_corner_pixel_is_not_evidence_of_a_dwm_shadow() {
+fn translucent_corner_pixels_are_not_evidence_of_a_dwm_shadow() {
     let bounds = Rect::new(0, 0, 24, 24);
-    let mut source = [0, 0, 0, 255].repeat(24 * 24);
-    source[..4].copy_from_slice(&[32, 0, 128, 128]);
-    let frame = Surface::new(&source, 96, bounds)
-        .crop(bounds, Shape::Rounded { dip: 8, dpi: 96 })
-        .unwrap();
-    assert_eq!(&decoded(&frame)[..4], [255, 0, 64, 128]);
+    for offsets in [&[0][..], &[0, 1, 24, 25][..]] {
+        let mut source = [0, 0, 0, 255].repeat(24 * 24);
+        for &i in offsets {
+            source[i * 4..i * 4 + 4].copy_from_slice(&[32, 0, 128, 128]);
+        }
+        let frame = Surface::new(&source, 96, bounds)
+            .crop(bounds, Shape::Rounded { dip: 8, dpi: 96 })
+            .unwrap();
+        let pixels = decoded(&frame);
+        for &i in offsets {
+            assert_eq!(&pixels[i * 4..i * 4 + 4], [255, 0, 64, 128]);
+        }
+    }
 }
 
 #[test]

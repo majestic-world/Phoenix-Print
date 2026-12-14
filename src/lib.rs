@@ -153,17 +153,15 @@ impl Frame {
                 let row = if bottom { h - 1 - y } else { y };
                 (row * w + col) * 4
             };
-            // The compositor preference is only a hint. Never trim an opaque
-            // corner or re-mask an existing cutout. Border pixels can themselves
-            // be translucent, so compare coverage instead of requiring alpha 255.
-            let corner = self.rgba[index(0, 0) + 3];
-            if matches!(corner, 0 | 255)
-                || size < 2
-                || self.rgba[index(1, 0) + 3] == 255
-                || self.rgba[index(0, 1) + 3] == 255
-                || self.rgba[index(size, size) + 3] <= corner
-                || self.rgba[index(size, 0) + 3].max(self.rgba[index(0, size) + 3]) <= corner
-            {
+            // A DWM preference alone cannot establish the silhouette. Require a
+            // faint fringe on both axes (under 1/4 of the inner opacity).
+            // Stronger translucent surfaces are ambiguous: preserve their alpha.
+            let alpha = |x, y| self.rgba[index(x, y) + 3];
+            if size < 2 || alpha(0, 0) == 0 {
+                continue;
+            }
+            let fringe = alpha(0, 0).max(alpha(1, 0)).max(alpha(0, 1));
+            if fringe >= alpha(size, size) / 4 || alpha(size, 0).max(alpha(0, size)) <= fringe {
                 continue;
             }
             for y in 0..size {
