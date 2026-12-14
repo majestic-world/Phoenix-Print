@@ -24,6 +24,21 @@ impl Rect {
         self.bottom - self.top
     }
 
+    /// The cursor cannot reach the exclusive outer edge. Anchor that drag
+    /// to the last pixel without stretching it, except for a full-screen span.
+    pub fn drag(self, a: (i32, i32), b: (i32, i32)) -> Option<Self> {
+        let mut area = self.selection(a, b)?;
+        if area.right == self.right - 1 {
+            area.right += 1;
+            area.left += i32::from(area.left > self.left);
+        }
+        if area.bottom == self.bottom - 1 {
+            area.bottom += 1;
+            area.top += i32::from(area.top > self.top);
+        }
+        Some(area)
+    }
+
     pub fn selection(self, (x, y): (i32, i32), (u, v): (i32, i32)) -> Option<Self> {
         let rect = Self::new(
             x.min(u).max(self.left),
@@ -143,6 +158,9 @@ impl Frame {
             // be translucent, so compare coverage instead of requiring alpha 255.
             let corner = self.rgba[index(0, 0) + 3];
             if matches!(corner, 0 | 255)
+                || size < 2
+                || self.rgba[index(1, 0) + 3] == 255
+                || self.rgba[index(0, 1) + 3] == 255
                 || self.rgba[index(size, size) + 3] <= corner
                 || self.rgba[index(size, 0) + 3].max(self.rgba[index(0, size) + 3]) <= corner
             {

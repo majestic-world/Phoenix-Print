@@ -14,7 +14,6 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-pub const EVENT: u32 = WM_APP + 4;
 pub enum Action {
     Region,
     Window(Option<Target>),
@@ -58,9 +57,9 @@ unsafe extern "system" fn handler(code: i32, kind: WPARAM, data: LPARAM) -> LRES
                         } else {
                             Action::Region
                         };
-                        if send.try_send(action).is_err()
-                            || PostMessageW(*owner as HWND, EVENT, 0, 0) == 0
-                        {
+                        if send.try_send(action).is_ok() {
+                            PostMessageW(*owner as HWND, WM_NULL, 0, 0);
+                        } else {
                             finish();
                         }
                     }

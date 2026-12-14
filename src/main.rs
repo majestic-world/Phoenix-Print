@@ -24,7 +24,6 @@ use windows_sys::{
     core::w,
 };
 
-const FINISHED: u32 = WM_APP + 2;
 const SHOW_MENU: u32 = WM_APP + 3;
 static TASKBAR: AtomicU32 = AtomicU32::new(0);
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
@@ -167,7 +166,7 @@ fn worker(
             break;
         }
         unsafe {
-            PostMessageW(owner as HWND, FINISHED, 0, 0);
+            PostMessageW(owner as HWND, WM_NULL, 0, 0);
         }
     }
 }
@@ -199,15 +198,25 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
     let mut last: Option<Vec<u8>> = None;
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
-        match msg.message {
-            WM_TIMER if msg.wParam == tray::RESTORE => tray.restore(),
-            keys::EVENT if msg.hwnd == hwnd => {
-                if let Some(keys) = &keys
-                    && let Ok(action) = keys.actions.try_recv()
-                {
-                    submit(action, &send, &mut tray);
+        // WM_NULL only wakes an idle queue. If posting failed because the
+        // queue was full, any pending message also drains the channels.
+        if let Ok(result) = receive.try_recv() {
+            match result.and_then(|data| output::copy(hwnd, data).map_err(String::from)) {
+                Ok(bytes) => last = Some(bytes),
+                Err(err) => {
+                    eprintln!("{err}");
+                    tray.error(&err);
                 }
             }
+            keys::finish();
+        }
+        if let Some(keys) = &keys
+            && let Ok(action) = keys.actions.try_recv()
+        {
+            submit(action, &send, &mut tray);
+        }
+        match msg.message {
+            WM_TIMER if msg.wParam == tray::RESTORE => tray.restore(),
             SHOW_MENU if keys::begin() => {
                 remember(unsafe { GetForegroundWindow() });
                 let target = Target::from(PREVIOUS.load(Ordering::Relaxed) as HWND);
@@ -226,18 +235,6 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 if let Some(action) = action {
                     submit(action, &send, &mut tray);
                 } else {
-                    keys::finish();
-                }
-            }
-            FINISHED => {
-                if let Ok(result) = receive.try_recv() {
-                    match result.and_then(|data| output::copy(hwnd, data).map_err(String::from)) {
-                        Ok(bytes) => last = Some(bytes),
-                        Err(err) => {
-                            eprintln!("{err}");
-                            tray.error(&err);
-                        }
-                    }
                     keys::finish();
                 }
             }

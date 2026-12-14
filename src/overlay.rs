@@ -334,13 +334,7 @@ impl Overlay {
                     return None;
                 }
                 if msg.hwnd == self.hwnd {
-                    // Both ends snap identically to the exclusive desktop boundary.
-                    let point = (
-                        (msg.pt.x - self.bounds.left)
-                            + i32::from(msg.pt.x == self.bounds.right - 1),
-                        (msg.pt.y - self.bounds.top)
-                            + i32::from(msg.pt.y == self.bounds.bottom - 1),
-                    );
+                    let point = (msg.pt.x - self.bounds.left, msg.pt.y - self.bounds.top);
                     match msg.message {
                         CANCEL | WM_RBUTTONDOWN => return None,
                         WM_PAINT => {
@@ -352,7 +346,7 @@ impl Overlay {
                             start = Some(point);
                         }
                         WM_MOUSEMOVE | WM_LBUTTONUP if start.is_some() => {
-                            area = extent.selection(start.unwrap(), point);
+                            area = extent.drag(start.unwrap(), point);
                             if msg.message == WM_LBUTTONUP {
                                 return area;
                             }

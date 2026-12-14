@@ -6,8 +6,13 @@ use phoenix_print::Frame;
 use std::{
     env,
     io::{self, Read, Write},
-    process::{Child, Command, Stdio},
+    os::windows::io::AsRawHandle,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
+use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
 
 const MODE: &str = "--graphics-worker";
 
@@ -23,11 +28,48 @@ impl Host {
     }
 
     pub fn capture(&mut self, target: Target) -> io::Result<Frame> {
-        let requests = self.0.stdin.as_mut().unwrap();
+        let child = &mut self.0;
+        let mut requests = child.stdin.take().unwrap();
+        let mut reader = child.stdout.take().unwrap();
+        // FrameArrived has its own timeout, but the driver may stall before
+        // starting a session or mapping its texture. Killing our child closes
+        // both pipe ends and releases the blocked read or write.
+        let result = thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
+            let timer = scope.spawn(move || {
+                if matches!(
+                    wait.recv_timeout(Duration::from_secs(2)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let _ = child.kill();
+                    return true;
+                }
+                false
+            });
+            let result = Self::exchange(&mut requests, &mut reader, target);
+            drop(done);
+            if timer.join().unwrap() {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "A captura da janela excedeu o prazo.",
+                ))
+            } else {
+                result
+            }
+        });
+        self.0.stdin = Some(requests);
+        self.0.stdout = Some(reader);
+        result
+    }
+
+    fn exchange(
+        requests: &mut ChildStdin,
+        reader: &mut ChildStdout,
+        target: Target,
+    ) -> io::Result<Frame> {
         requests.write_all(&target.id.to_le_bytes())?;
         requests.write_all(&target.thread.to_le_bytes())?;
         requests.write_all(&target.process.to_le_bytes())?;
-        let reader = self.0.stdout.as_mut().unwrap();
         let width = read_u32(reader)?;
         let height = read_u32(reader)?;
         if width == 0 {
@@ -45,7 +87,9 @@ impl Drop for Host {
     fn drop(&mut self) {
         // Closing stdin ends the request loop; don't wait for a driver on the UI thread.
         self.0.stdin.take();
-        let _ = self.0.wait();
+        if unsafe { WaitForSingleObject(self.0.as_raw_handle(), 300) } == WAIT_TIMEOUT {
+            let _ = self.0.kill();
+        }
     }
 }
 

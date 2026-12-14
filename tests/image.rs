@@ -70,10 +70,36 @@ fn dwm_hints_do_not_trim_a_solid_square_window() {
 }
 
 #[test]
+fn translucent_corner_pixel_is_not_evidence_of_a_dwm_shadow() {
+    let bounds = Rect::new(0, 0, 24, 24);
+    let mut source = [0, 0, 0, 255].repeat(24 * 24);
+    source[..4].copy_from_slice(&[32, 0, 128, 128]);
+    let frame = Surface::new(&source, 96, bounds)
+        .crop(bounds, Shape::Rounded { dip: 8, dpi: 96 })
+        .unwrap();
+    assert_eq!(&decoded(&frame)[..4], [255, 0, 64, 128]);
+}
+
+#[test]
+fn drag_at_desktop_boundary_keeps_one_pixel_and_is_reversible() {
+    let bounds = Rect::new(-100, 0, 500, 400);
+    for (a, b, expected) in [
+        ((498, 398), (499, 399), Rect::new(499, 399, 500, 400)),
+        ((498, 5), (499, 6), Rect::new(499, 5, 500, 6)),
+        ((-2, 398), (-1, 399), Rect::new(-2, 399, -1, 400)),
+        ((-100, 0), (499, 399), bounds),
+    ] {
+        assert_eq!(bounds.drag(a, b), Some(expected));
+        assert_eq!(bounds.drag(b, a), Some(expected));
+    }
+    assert!(bounds.drag((499, 399), (499, 399)).is_none());
+}
+
+#[test]
 fn residual_corner_shadows_receive_a_dpi_scaled_curve() {
     let bounds = Rect::new(0, 0, 40, 40);
     let mut data = [20, 45, 200, 255].repeat(1600);
-    for corner in [0, 39, 1560, 1599] {
+    for corner in [0, 1, 40, 39, 38, 79, 1560, 1561, 1520, 1599, 1598, 1559] {
         data[corner * 4..corner * 4 + 4].copy_from_slice(&[0, 0, 0, 15]);
     }
     for dpi in [96, 120, 144, 192] {
