@@ -3,12 +3,14 @@
 mod keys;
 mod output;
 mod overlay;
+mod preferences;
 mod startup;
 mod tray;
 mod window;
 
 use overlay::preview::Preview;
 use phoenix_print::Frame;
+use preferences::PREFERENCES;
 use startup::STARTUP;
 use std::sync::mpsc;
 use std::{
@@ -219,6 +221,12 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
     let id = hwnd as isize;
     thread::spawn(move || worker(id, requests, results));
     let mut last: Option<Vec<u8>> = None;
+    let mut show_previews = PREFERENCES.show_previews().unwrap_or_else(|err| {
+        tray.error(&format!(
+            "Não foi possível ler a preferência de prévias: {err}"
+        ));
+        false
+    });
     let mut preview: Option<Preview> = None;
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
@@ -236,9 +244,10 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                             "Falha ao copiar e salvar o PNG. Use Salvar última captura pelo menu da bandeja.",
                         ),
                         (Err(err), _) | (_, Err(err)) => tray.error(err),
-                        (Ok(path), Ok(())) => {
+                        (Ok(path), Ok(())) if show_previews => {
                             preview = Preview::show(&frame, path);
                         }
+                        (Ok(_), Ok(())) => {}
                     }
                 }
                 Err(err) => {
@@ -274,7 +283,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 remember(unsafe { GetForegroundWindow() });
                 let target = Target::from(PREVIOUS.load(Ordering::Relaxed) as HWND);
                 let startup = STARTUP.enabled().ok();
-                let action = match tray.menu(last.is_some(), startup) {
+                let action = match tray.menu(last.is_some(), startup, show_previews) {
                     tray::WINDOW => Some(keys::Action::Window(target)),
                     tray::REGION => Some(keys::Action::Region),
                     tray::SAVE if let Some(bytes) = &last => {
@@ -288,6 +297,15 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                             tray.error(&format!(
                                 "Não foi possível alterar a inicialização com o Windows: {err}"
                             ));
+                        }
+                        None
+                    }
+                    tray::PREVIEWS => {
+                        match PREFERENCES.set_show_previews(!show_previews) {
+                            Ok(()) => show_previews = !show_previews,
+                            Err(err) => tray.error(&format!(
+                                "Não foi possível salvar a preferência de prévias: {err}"
+                            )),
                         }
                         None
                     }

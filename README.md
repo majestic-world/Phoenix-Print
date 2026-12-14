@@ -33,6 +33,8 @@ cargo build --locked --release
 
 O Phoenix Print fica na bandeja do Windows. Cada captura é copiada para a área de transferência e salva em PNG na pasta **Capturas de Tela**. Use `Ctrl + V` para colar a imagem ou clique na prévia para abrir o arquivo.
 
+No menu da bandeja, desmarque **Mostrar prévia após a captura** para ocultar a notificação com a imagem. A captura continua sendo copiada e salva.
+
 Para iniciar o aplicativo ao entrar na sua conta, marque **Iniciar com o Windows** no menu da bandeja.
 
 ### Gerar o instalador
