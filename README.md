@@ -55,4 +55,6 @@ Atualize a versão em `Cargo.toml` e rode `cargo check` para sincronizar o `Carg
 make deploy
 ```
 
-O comando exige a `main` limpa e sincronizada com `origin/main`. Ele executa `make dist`, publica a release com notas automáticas e o instalador anexado e traz a nova tag `v<versão>` para o Git local. Uma versão como `0.2.0-rc.1` gera uma pré-release. Tags existentes não são sobrescritas.
+O comando exige a `main` limpa e sincronizada com `origin/main`. Ele compila o aplicativo, gera o instalador, publica a release com notas automáticas e o instalador anexado e traz a nova tag `v<versão>` para o Git local. Uma versão como `0.2.0-rc.1` gera uma pré-release. Tags existentes não são sobrescritas.
+
+O terminal mostra o progresso e a duração de cada etapa. Para desativar cores e animações, defina `$env:NO_COLOR = '1'`. A saída redirecionada para arquivo já usa texto simples.
