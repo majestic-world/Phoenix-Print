@@ -8,6 +8,7 @@ use windows_sys::{
 };
 
 pub const EVENT: u32 = WM_APP + 1;
+pub const RESTORE: usize = 1;
 pub const WINDOW: i32 = 1;
 pub const SAVE: i32 = 2;
 pub const EXIT: i32 = 3;
@@ -65,6 +66,13 @@ impl Tray {
     pub fn add(&mut self) -> bool {
         self.0.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         unsafe { Shell_NotifyIconW(NIM_ADD, &self.0) != 0 }
+    }
+    pub fn restore(&mut self) {
+        if self.add() || unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.0) != 0 } {
+            unsafe {
+                KillTimer(self.0.hWnd, RESTORE);
+            }
+        }
     }
     pub fn error(&mut self, error: &str) {
         self.0.uFlags = NIF_INFO;

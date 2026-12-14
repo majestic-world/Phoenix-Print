@@ -19,7 +19,21 @@ use windows_sys::{
     core::w,
 };
 
-fn resources(app: &App) -> (usize, u32, u64) {
+struct Resources {
+    private_kib: usize,
+    handles: u32,
+    cpu_ticks: u64,
+}
+impl std::fmt::Display for Resources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} KiB privados, {} handles",
+            self.private_kib, self.handles
+        )
+    }
+}
+fn resources(app: &App) -> Resources {
     unsafe {
         let process = app.0.as_raw_handle();
         let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
@@ -42,11 +56,11 @@ fn resources(app: &App) -> (usize, u32, u64) {
             0
         );
         let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime);
-        (
-            counters.PrivateUsage / 1024,
+        Resources {
+            private_kib: counters.PrivateUsage / 1024,
             handles,
-            ticks(kernel) + ticks(user),
-        )
+            cpu_ticks: ticks(kernel) + ticks(user),
+        }
     }
 }
 
@@ -113,6 +127,13 @@ fn key(vk: u16, up: bool) {
     }
 }
 
+fn wait_for_png(before: u32) {
+    until(|| unsafe {
+        GetClipboardSequenceNumber() != before
+            && IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))) != 0
+    });
+}
+
 fn png_clipboard() -> (u32, u32, Vec<u8>) {
     unsafe {
         until(|| OpenClipboard(null_mut()) != 0);
@@ -145,6 +166,8 @@ unsafe extern "system" fn fixture(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 fn capture_on_windows() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mut position = POINT::default();
+        assert_ne!(GetCursorPos(&mut position), 0);
         assert!(
             FindWindowW(w!("PhoenixPrint.Owner"), null()).is_null(),
             "Feche o Phoenix Print antes do teste"
@@ -222,14 +245,28 @@ fn capture_on_windows() {
         UpdateWindow(bg);
         eprintln!("Janela controlada pronta em {:?}", start.elapsed());
         let bench = std::env::var_os("PHOENIX_BENCH").is_some();
-        let count = if bench { 20 } else { 2 };
+        let count = if bench { 20 } else { 4 };
+        capture_windows(&app, target, bg, bounds, count, bench);
+        select_regions(target, count);
+        if bench {
+            measure_idle(&app, "após a série");
+        }
+        check_square_windows(target);
+        if bench {
+            measure_idle(&app, "após maximizar");
+        }
+        DestroyWindow(target);
+        DestroyWindow(bg);
+        SetCursorPos(position.x, position.y);
+    }
+}
+
+fn capture_windows(app: &App, target: HWND, bg: HWND, bounds: RECT, count: usize, bench: bool) {
+    unsafe {
         let mut windows = Vec::new();
         let mut first = None;
         if bench {
-            eprintln!(
-                "Repouso inicial (KiB privados, handles, ticks CPU): {:?}",
-                resources(&app)
-            );
+            eprintln!("Repouso inicial: {}", resources(app));
         }
         for i in 0..count {
             let color = if i % 2 == 0 { 0x0000ff } else { 0x00ff00 };
@@ -255,10 +292,7 @@ fn capture_on_windows() {
             key(VK_SNAPSHOT, false);
             key(VK_SNAPSHOT, true);
             key(VK_MENU, true);
-            until(|| {
-                GetClipboardSequenceNumber() != before
-                    && IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))) != 0
-            });
+            wait_for_png(before);
             let elapsed = now.elapsed();
             let (w, h, rgba) = png_clipboard();
             if i == 0 {
@@ -266,7 +300,7 @@ fn capture_on_windows() {
             }
             windows.push(elapsed);
             if bench && (i == 1 || i == count - 1) {
-                eprintln!("Após {} janelas: {:?}", i + 1, resources(&app));
+                eprintln!("Após {} janelas: {}", i + 1, resources(app));
             }
             assert_eq!(
                 (w, h),
@@ -277,7 +311,19 @@ fn capture_on_windows() {
             );
             let mid = (h / 2 * w + w / 2) as usize * 4;
             assert_eq!(&rgba[mid..mid + 4], &[0, 0, 0, 255]);
-            assert_eq!(rgba[3], 0);
+            for index in [0, w - 1, w * (h - 1), w * h - 1] {
+                assert_eq!(
+                    rgba[index as usize * 4 + 3],
+                    0,
+                    "alfa no canto {index}; topo: {:?}",
+                    rgba[..64]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| p[3])
+                        .collect::<Vec<_>>()
+                );
+            }
             assert!(
                 rgba[..w as usize * 4]
                     .as_chunks::<4>()
@@ -291,6 +337,12 @@ fn capture_on_windows() {
             }
             first = Some(corners);
         }
+        eprintln!("n={count} janela p95 {:?}", p95(&mut windows));
+    }
+}
+
+fn select_regions(target: HWND, count: usize) {
+    unsafe {
         let overlay = || FindWindowW(w!("PhoenixPrint.Selection"), null());
         let select = || {
             let now = Instant::now();
@@ -314,12 +366,30 @@ fn capture_on_windows() {
         key(VK_ESCAPE, false);
         key(VK_ESCAPE, true);
         until(|| overlay().is_null());
+        DwmFlush();
         assert_eq!(GetClipboardSequenceNumber(), before);
 
         select();
         SetCursorPos(200, 160);
         mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
         until(|| overlay().is_null());
+        DwmFlush();
+        assert_eq!(GetClipboardSequenceNumber(), before);
+
+        select();
+        PostMessageW(overlay(), WM_DISPLAYCHANGE, 32, 0);
+        until(|| overlay().is_null());
+        DwmFlush();
+        assert_eq!(GetClipboardSequenceNumber(), before);
+
+        select();
+        SetCursorPos(
+            GetSystemMetrics(SM_CXSCREEN) - 1,
+            GetSystemMetrics(SM_CYSCREEN) - 1,
+        );
+        mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        until(|| overlay().is_null());
+        DwmFlush();
         assert_eq!(GetClipboardSequenceNumber(), before);
 
         let mut selections = Vec::new();
@@ -327,10 +397,11 @@ fn capture_on_windows() {
         for i in 0..count {
             until(|| GetForegroundWindow() == target);
             selections.push(select());
-            let (start, end) = if i % 2 == 0 {
-                ((120, 140), (420, 280))
-            } else {
-                ((420, 280), (120, 140))
+            let (start, end) = match i % 4 {
+                0 => ((120, 140), (420, 280)),
+                1 => ((420, 280), (120, 140)),
+                2 => ((120, 280), (420, 140)),
+                _ => ((420, 140), (120, 280)),
             };
             SetCursorPos(start.0, start.1);
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
@@ -338,35 +409,85 @@ fn capture_on_windows() {
             let before = GetClipboardSequenceNumber();
             let now = Instant::now();
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-            until(|| {
-                GetClipboardSequenceNumber() != before
-                    && IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))) != 0
-            });
+            wait_for_png(before);
             copies.push(now.elapsed());
             let (w, h, rgba) = png_clipboard();
             assert_eq!((w, h), (300, 140));
             assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
         }
         eprintln!(
-            "n={count} p95 janela {:?}, seleção {:?}, cópia {:?}",
-            p95(&mut windows),
+            "n={count} p95 seleção {:?}, cópia {:?}",
             p95(&mut selections),
             p95(&mut copies)
         );
-        if bench {
-            let idle = Instant::now();
-            until(|| idle.elapsed() >= Duration::from_secs(2));
-            let before = resources(&app);
-            let now = Instant::now();
-            until(|| now.elapsed() >= Duration::from_secs(1));
-            let after = resources(&app);
-            eprintln!(
-                "Repouso final {:?}; CPU em um núcleo {:.3}%",
-                after,
-                (after.2 - before.2) as f64 / 100000.0 / now.elapsed().as_secs_f64()
-            );
-        }
-        DestroyWindow(target);
-        DestroyWindow(bg);
+        select();
+        SetCursorPos(200, 160);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        SetCursorPos(201, 161);
+        let before = GetClipboardSequenceNumber();
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        wait_for_png(before);
+        assert_eq!(png_clipboard(), (1, 1, vec![0, 0, 0, 255]));
     }
+}
+fn check_square_windows(target: HWND) {
+    unsafe {
+        let square = DWMWCP_DONOTROUND;
+        assert_eq!(
+            DwmSetWindowAttribute(
+                target,
+                DWMWA_WINDOW_CORNER_PREFERENCE as _,
+                (&raw const square).cast(),
+                size_of_val(&square) as u32
+            ),
+            0
+        );
+        for maximized in [false, true] {
+            if maximized {
+                ShowWindow(target, SW_MAXIMIZE);
+            }
+            UpdateWindow(target);
+            DwmFlush();
+            let mut bounds = RECT::default();
+            assert_eq!(
+                DwmGetWindowAttribute(
+                    target,
+                    DWMWA_EXTENDED_FRAME_BOUNDS as _,
+                    (&raw mut bounds).cast(),
+                    size_of::<RECT>() as u32
+                ),
+                0
+            );
+            let before = GetClipboardSequenceNumber();
+            assert_eq!(GetForegroundWindow(), target);
+            key(VK_MENU, false);
+            key(VK_SNAPSHOT, false);
+            key(VK_SNAPSHOT, true);
+            key(VK_MENU, true);
+            wait_for_png(before);
+            let (width, height, rgba) = png_clipboard();
+            assert_eq!(
+                (width, height),
+                (
+                    (bounds.right - bounds.left) as u32,
+                    (bounds.bottom - bounds.top) as u32
+                )
+            );
+            assert_ne!(rgba[3], 0, "canto quadrado cortado");
+        }
+        ShowWindow(target, SW_RESTORE);
+    }
+}
+
+fn measure_idle(app: &App, stage: &str) {
+    let idle = Instant::now();
+    until(|| idle.elapsed() >= Duration::from_secs(2));
+    let before = resources(app);
+    let now = Instant::now();
+    until(|| now.elapsed() >= Duration::from_secs(1));
+    let after = resources(app);
+    eprintln!(
+        "Repouso {stage}: {after}; CPU em um núcleo {:.3}%",
+        (after.cpu_ticks - before.cpu_ticks) as f64 / 100000.0 / now.elapsed().as_secs_f64()
+    );
 }

@@ -1,7 +1,8 @@
-use phoenix_print::{Frame, Rect, Shape};
+use phoenix_print::{Frame, Rect, Shape, Surface};
 use std::{
     ptr::{null, null_mut},
     slice,
+    sync::atomic::{AtomicIsize, Ordering},
 };
 use windows_sys::{
     Win32::{
@@ -14,6 +15,18 @@ use windows_sys::{
 };
 
 const CANCEL: u32 = WM_APP + 10;
+static ACTIVE_OVERLAY: AtomicIsize = AtomicIsize::new(0);
+
+pub fn foreground_changed(hwnd: HWND) {
+    // The non-activating overlay must release its temporary Escape binding
+    // if the user switches applications before clicking.
+    let overlay = ACTIVE_OVERLAY.load(Ordering::Relaxed) as HWND;
+    if !overlay.is_null() && hwnd != overlay {
+        unsafe {
+            PostMessageW(overlay, CANCEL, 0, 0);
+        }
+    }
+}
 const ERROR: &str = "Não foi possível congelar a tela. Confira os monitores e tente novamente.";
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -117,7 +130,9 @@ impl Bitmap {
             }
             let stride = width as usize * 4;
             let data = slice::from_raw_parts(bits.cast::<u8>(), stride * height as usize);
-            Frame::read(data, stride, rect, rect, Shape::Desktop).ok_or(ERROR)
+            Surface::new(data, stride, rect)
+                .crop(rect, Shape::Desktop)
+                .ok_or(ERROR)
         }
     }
 }
@@ -142,6 +157,7 @@ impl Drop for Overlay {
             if GetCapture() == self.hwnd {
                 ReleaseCapture();
             }
+            ACTIVE_OVERLAY.store(0, Ordering::Relaxed);
             UnregisterHotKey(self.hwnd, VK_ESCAPE as i32);
             DestroyWindow(self.hwnd);
             DeleteObject(self.font);
@@ -222,6 +238,7 @@ impl Overlay {
                     );
                 }
             }
+            ACTIVE_OVERLAY.store(hwnd as isize, Ordering::Relaxed);
             SetCursor(class.hCursor);
             overlay.paint(None);
             Ok(overlay)
@@ -289,7 +306,7 @@ impl Overlay {
         }
     }
 
-    fn select(&self) -> Option<Rect> {
+    fn select(&self, tray: &mut crate::tray::Tray) -> Option<Rect> {
         let mut start = None;
         let mut area = None;
         let mut msg = MSG::default();
@@ -306,6 +323,10 @@ impl Overlay {
                 {
                     return None;
                 }
+                if msg.message == WM_TIMER && msg.wParam == crate::tray::RESTORE {
+                    tray.restore();
+                    continue;
+                }
                 if msg.message == WM_HOTKEY || msg.message == crate::tray::EVENT {
                     continue;
                 }
@@ -313,7 +334,13 @@ impl Overlay {
                     return None;
                 }
                 if msg.hwnd == self.hwnd {
-                    let point = (msg.pt.x - self.bounds.left, msg.pt.y - self.bounds.top);
+                    // Both ends snap identically to the exclusive desktop boundary.
+                    let point = (
+                        (msg.pt.x - self.bounds.left)
+                            + i32::from(msg.pt.x == self.bounds.right - 1),
+                        (msg.pt.y - self.bounds.top)
+                            + i32::from(msg.pt.y == self.bounds.bottom - 1),
+                    );
                     match msg.message {
                         CANCEL | WM_RBUTTONDOWN => return None,
                         WM_PAINT => {
@@ -325,19 +352,7 @@ impl Overlay {
                             start = Some(point);
                         }
                         WM_MOUSEMOVE | WM_LBUTTONUP if start.is_some() => {
-                            let end = (
-                                if point.0 == extent.right - 1 {
-                                    extent.right
-                                } else {
-                                    point.0
-                                },
-                                if point.1 == extent.bottom - 1 {
-                                    extent.bottom
-                                } else {
-                                    point.1
-                                },
-                            );
-                            area = extent.selection(start.unwrap(), end);
+                            area = extent.selection(start.unwrap(), point);
                             if msg.message == WM_LBUTTONUP {
                                 return area;
                             }
@@ -352,9 +367,9 @@ impl Overlay {
     }
 }
 
-pub fn capture() -> Result<Option<Frame>, &'static str> {
+pub fn capture(tray: &mut crate::tray::Tray) -> Result<Option<Frame>, &'static str> {
     let overlay = Overlay::open()?;
-    let Some(area) = overlay.select() else {
+    let Some(area) = overlay.select(tray) else {
         return Ok(None);
     };
     if desktop() != overlay.bounds {

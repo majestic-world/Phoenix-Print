@@ -1,4 +1,4 @@
-use phoenix_print::{Frame, Rect, Shape};
+use phoenix_print::{Frame, Rect, Shape, Surface};
 use std::io::Cursor;
 
 fn decoded(image: &Frame) -> Vec<u8> {
@@ -27,7 +27,9 @@ fn physical_crop_crosses_origin_in_all_directions() {
         ((1, 1), (-1, 0)),
     ] {
         let area = Rect::selection(desktop, a, b).unwrap();
-        let image = Frame::read(&pixels, 20, desktop, area, Shape::Desktop).unwrap();
+        let image = Surface::new(&pixels, 20, desktop)
+            .crop(area, Shape::Desktop)
+            .unwrap();
         assert_eq!((image.width, image.height), (2, 1));
         assert_eq!(decoded(&image), [6, 5, 4, 255, 9, 8, 7, 255]);
     }
@@ -35,7 +37,11 @@ fn physical_crop_crosses_origin_in_all_directions() {
     assert!(Rect::selection(desktop, (0, 0), (1, 0)).is_none());
     let last = Rect::selection(desktop, (1, 0), (8, 8)).unwrap();
     assert_eq!(
-        decoded(&Frame::read(&pixels, 20, desktop, last, Shape::Desktop).unwrap()),
+        decoded(
+            &Surface::new(&pixels, 20, desktop)
+                .crop(last, Shape::Desktop)
+                .unwrap()
+        ),
         [12, 11, 10, 255]
     );
 }
@@ -44,7 +50,9 @@ fn physical_crop_crosses_origin_in_all_directions() {
 fn preserve_native_alpha_and_black_without_dark_fringes() {
     let rect = Rect::new(0, 0, 4, 1);
     let pixels = [0, 0, 0, 255, 1, 2, 3, 0, 0, 32, 128, 128, 255, 0, 0, 255];
-    let frame = Frame::read(&pixels, 16, rect, rect, Shape::Window).unwrap();
+    let frame = Surface::new(&pixels, 16, rect)
+        .crop(rect, Shape::Window)
+        .unwrap();
     assert_eq!(
         decoded(&frame),
         [0, 0, 0, 255, 0, 0, 0, 0, 255, 64, 0, 128, 0, 0, 255, 255]
@@ -52,12 +60,26 @@ fn preserve_native_alpha_and_black_without_dark_fringes() {
 }
 
 #[test]
-fn only_opaque_corners_receive_a_dpi_scaled_curve() {
+fn dwm_hints_do_not_trim_a_solid_square_window() {
+    let bounds = Rect::new(0, 0, 32, 32);
+    let data = [3, 2, 1, 255].repeat(1024);
+    let image = Surface::new(&data, 128, bounds)
+        .crop(bounds, Shape::Rounded { dip: 8, dpi: 96 })
+        .unwrap();
+    assert_eq!(decoded(&image), [1, 2, 3, 255].repeat(1024));
+}
+
+#[test]
+fn residual_corner_shadows_receive_a_dpi_scaled_curve() {
     let bounds = Rect::new(0, 0, 40, 40);
     let mut data = [20, 45, 200, 255].repeat(1600);
+    for corner in [0, 39, 1560, 1599] {
+        data[corner * 4..corner * 4 + 4].copy_from_slice(&[0, 0, 0, 15]);
+    }
     for dpi in [96, 120, 144, 192] {
-        let image =
-            Frame::read(&data, 160, bounds, bounds, Shape::Rounded { dip: 8, dpi }).unwrap();
+        let image = Surface::new(&data, 160, bounds)
+            .crop(bounds, Shape::Rounded { dip: 8, dpi })
+            .unwrap();
         let rgba = decoded(&image);
         assert_eq!((image.width, image.height), (40, 40));
         for i in [0, 39, 1560, 1599] {
@@ -78,25 +100,10 @@ fn only_opaque_corners_receive_a_dpi_scaled_curve() {
             assert_eq!(row[8 * 4 + 3], 0);
         }
     }
-    data[3] = 15;
-    let shadow = Frame::read(
-        &data,
-        160,
-        bounds,
-        bounds,
-        Shape::Rounded { dip: 8, dpi: 96 },
-    )
-    .unwrap();
-    assert_eq!(decoded(&shadow)[3], 0);
     data[3] = 0;
     data[4..8].copy_from_slice(&[0, 0, 64, 64]);
-    let image = Frame::read(
-        &data,
-        160,
-        bounds,
-        bounds,
-        Shape::Rounded { dip: 4, dpi: 96 },
-    )
-    .unwrap();
+    let image = Surface::new(&data, 160, bounds)
+        .crop(bounds, Shape::Rounded { dip: 4, dpi: 96 })
+        .unwrap();
     assert_eq!(&decoded(&image)[4..8], [255, 0, 0, 64]);
 }

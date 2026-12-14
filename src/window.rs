@@ -1,4 +1,5 @@
-use phoenix_print::{Frame, Rect, Shape};
+pub mod host;
+use phoenix_print::{Frame, Rect, Shape, Surface};
 use std::{mem::size_of, slice, sync::mpsc, time::Duration};
 use windows::{
     Foundation::TypedEventHandler,
@@ -71,11 +72,22 @@ impl Drop for Apartment {
     }
 }
 
-pub struct Capture {
+struct Capture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     d3d: IDirect3DDevice,
     _apartment: Apartment,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        // Force deferred texture destruction before entering the long idle wait.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+        let _ = self.d3d.Close();
+    }
 }
 
 impl Capture {
@@ -194,9 +206,7 @@ impl Capture {
                 hwnd,
                 outer,
                 bounds,
-                pixels,
-                mapped.RowPitch as usize,
-                source,
+                Surface::new(pixels, mapped.RowPitch as usize, source),
                 area,
             );
             unsafe {
@@ -216,9 +226,7 @@ fn read_window(
     hwnd: HWND,
     outer: RECT,
     bounds: Rect,
-    pixels: &[u8],
-    pitch: usize,
-    source: Rect,
+    surface: Surface<'_>,
     area: Rect,
 ) -> Option<Frame> {
     unsafe {
@@ -232,7 +240,7 @@ fn read_window(
         } else {
             window_shape(hwnd)
         };
-        let mut image = Frame::read(pixels, pitch, source, area, shape);
+        let mut image = surface.crop(area, shape);
         if custom && let Some(frame) = &mut image {
             // Exclude only pixels outside the explicit region, in window-relative coordinates.
             let x0 = bounds.left - outer.left;
@@ -244,7 +252,7 @@ fn read_window(
                 || rect.right < x0 + bounds.width()
                 || rect.bottom < y0 + bounds.height()
             {
-                for (i, pixel) in frame.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                for (i, pixel) in frame.pixels_mut().iter_mut().enumerate() {
                     if PtInRegion(
                         region,
                         x0 + i as i32 % bounds.width(),
@@ -257,7 +265,7 @@ fn read_window(
             }
         }
         DeleteObject(region);
-        image.filter(|frame| frame.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0))
+        image.filter(Frame::is_visible)
     }
 }
 
@@ -271,7 +279,8 @@ fn window_shape(hwnd: HWND) -> Shape {
             size_of_val(&pref) as u32,
         );
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        if IsZoomed(hwnd) != 0
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0
+            || IsZoomed(hwnd) != 0
             || IsWindowArranged(hwnd) != 0
             || pref == DWMWCP_DONOTROUND
             || (pref == DWMWCP_DEFAULT

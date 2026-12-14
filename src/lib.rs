@@ -45,12 +45,31 @@ pub enum Shape {
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    rgba: Vec<u8>,
 }
 
-impl Frame {
-    /// Read a top-down BGRX desktop or premultiplied BGRA window, skipping row padding.
-    pub fn read(data: &[u8], pitch: usize, source: Rect, area: Rect, shape: Shape) -> Option<Self> {
+/// A borrowed, top-down BGRX desktop or premultiplied BGRA window.
+pub struct Surface<'a> {
+    data: &'a [u8],
+    pitch: usize,
+    bounds: Rect,
+}
+
+impl<'a> Surface<'a> {
+    pub fn new(data: &'a [u8], pitch: usize, bounds: Rect) -> Self {
+        Self {
+            data,
+            pitch,
+            bounds,
+        }
+    }
+
+    pub fn crop(self, area: Rect, shape: Shape) -> Option<Frame> {
+        let Self {
+            data,
+            pitch,
+            bounds: source,
+        } = self;
         if source.selection((area.left, area.top), (area.right, area.bottom)) != Some(area)
             || pitch < source.width() as usize * 4
         {
@@ -77,7 +96,7 @@ impl Frame {
                 rgba.extend_from_slice(&color);
             }
         }
-        let mut frame = Self {
+        let mut frame = Frame {
             width: width as u32,
             height: height as u32,
             rgba,
@@ -86,6 +105,26 @@ impl Frame {
             frame.round_corners(dip as f32 * dpi as f32 / 96.0);
         }
         Some(frame)
+    }
+}
+
+impl Frame {
+    pub fn blank(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            rgba: vec![0; width as usize * height as usize * 4],
+        }
+    }
+
+    pub fn pixels(&self) -> &[[u8; 4]] {
+        self.rgba.as_chunks::<4>().0
+    }
+    pub fn pixels_mut(&mut self) -> &mut [[u8; 4]] {
+        self.rgba.as_chunks_mut::<4>().0
+    }
+    pub fn is_visible(&self) -> bool {
+        self.pixels().iter().any(|p| p[3] != 0)
     }
 
     fn round_corners(&mut self, radius: f32) {
@@ -99,9 +138,14 @@ impl Frame {
                 let row = if bottom { h - 1 - y } else { y };
                 (row * w + col) * 4
             };
-            // Preserve native cutouts. DWM can also leave a faint shadow outside
-            // the curve: intersect its coverage instead of multiplying alpha twice.
-            if self.rgba[index(0, 0) + 3] == 0 {
+            // The compositor preference is only a hint. Never trim an opaque
+            // corner or re-mask an existing cutout. Border pixels can themselves
+            // be translucent, so compare coverage instead of requiring alpha 255.
+            let corner = self.rgba[index(0, 0) + 3];
+            if matches!(corner, 0 | 255)
+                || self.rgba[index(size, size) + 3] <= corner
+                || self.rgba[index(size, 0) + 3].max(self.rgba[index(0, size) + 3]) <= corner
+            {
                 continue;
             }
             for y in 0..size {

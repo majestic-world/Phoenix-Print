@@ -18,8 +18,8 @@ use windows_sys::{
 };
 
 pub type Failure = &'static str;
-struct Block(HGLOBAL);
-impl Block {
+struct ClipboardBlock(HGLOBAL);
+impl ClipboardBlock {
     fn new(len: usize, fill: impl FnOnce(&mut [u8])) -> Result<Self, Failure> {
         unsafe {
             let handle = GlobalAlloc(GMEM_MOVEABLE, len);
@@ -44,7 +44,7 @@ impl Block {
         Ok(())
     }
 }
-impl Drop for Block {
+impl Drop for ClipboardBlock {
     fn drop(&mut self) {
         unsafe {
             GlobalFree(self.0);
@@ -52,7 +52,7 @@ impl Drop for Block {
     }
 }
 
-fn dib(image: &Frame) -> Result<Block, Failure> {
+fn dib(image: &Frame) -> Result<ClipboardBlock, Failure> {
     let header = BITMAPV5HEADER {
         bV5Size: size_of::<BITMAPV5HEADER>() as u32,
         bV5Width: image.width as i32,
@@ -60,7 +60,7 @@ fn dib(image: &Frame) -> Result<Block, Failure> {
         bV5Planes: 1,
         bV5BitCount: 32,
         bV5Compression: BI_BITFIELDS,
-        bV5SizeImage: image.rgba.len() as u32,
+        bV5SizeImage: size_of_val(image.pixels()) as u32,
         bV5RedMask: 0xff0000,
         bV5GreenMask: 0xff00,
         bV5BlueMask: 0xff,
@@ -68,24 +68,22 @@ fn dib(image: &Frame) -> Result<Block, Failure> {
         bV5CSType: 0x73524742, // LCS_sRGB
         ..Default::default()
     };
-    Block::new(header.bV5Size as usize + image.rgba.len(), |buf| {
-        let (head, data) = buf.split_at_mut(size_of::<BITMAPV5HEADER>());
-        unsafe {
-            ptr::write_unaligned(head.as_mut_ptr().cast(), header);
-        }
-        for (out, &[r, g, b, a]) in data
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(image.rgba.as_chunks::<4>().0)
-        {
-            *out = [b, g, r, a];
-        }
-    })
+    ClipboardBlock::new(
+        header.bV5Size as usize + size_of_val(image.pixels()),
+        |buf| {
+            let (head, data) = buf.split_at_mut(size_of::<BITMAPV5HEADER>());
+            unsafe {
+                ptr::write_unaligned(head.as_mut_ptr().cast(), header);
+            }
+            for (out, &[r, g, b, a]) in data.as_chunks_mut::<4>().0.iter_mut().zip(image.pixels()) {
+                *out = [b, g, r, a];
+            }
+        },
+    )
 }
 
 pub fn copy(owner: HWND, (image, png): (Frame, Vec<u8>)) -> Result<Vec<u8>, Failure> {
-    let encoded = Block::new(png.len(), |buf| buf.copy_from_slice(&png))?;
+    let encoded = ClipboardBlock::new(png.len(), |buf| buf.copy_from_slice(&png))?;
     let bitmap = dib(&image)?;
     unsafe {
         let format = RegisterClipboardFormatW(w!("PNG"));
