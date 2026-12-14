@@ -1,0 +1,142 @@
+use phoenix_print::Frame;
+use std::{
+    ffi::OsString,
+    fs,
+    mem::{forget, size_of},
+    os::windows::ffi::OsStringExt,
+    ptr, thread,
+    time::Duration,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{DataExchange::*, Memory::*, Ole::CF_DIBV5},
+        UI::Controls::Dialogs::*,
+    },
+    core::w,
+};
+
+pub type Failure = &'static str;
+struct Block(HGLOBAL);
+impl Block {
+    fn new(len: usize, fill: impl FnOnce(&mut [u8])) -> Result<Self, Failure> {
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, len);
+            if handle.is_null() {
+                return Err("Memória insuficiente para a imagem.");
+            }
+            let block = Self(handle);
+            let ptr = GlobalLock(handle);
+            if ptr.is_null() {
+                return Err("Não foi possível preparar a imagem.");
+            }
+            fill(std::slice::from_raw_parts_mut(ptr.cast(), len));
+            GlobalUnlock(handle);
+            Ok(block)
+        }
+    }
+    fn publish(self, format: u32) -> Result<(), Failure> {
+        if unsafe { SetClipboardData(format, self.0) }.is_null() {
+            return Err("Falha ao publicar imagem. Tente novamente.");
+        }
+        forget(self); // Clipboard owns the movable block after a successful transfer.
+        Ok(())
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        unsafe {
+            GlobalFree(self.0);
+        }
+    }
+}
+
+fn dib(image: &Frame) -> Result<Block, Failure> {
+    let header = BITMAPV5HEADER {
+        bV5Size: size_of::<BITMAPV5HEADER>() as u32,
+        bV5Width: image.width as i32,
+        bV5Height: -(image.height as i32),
+        bV5Planes: 1,
+        bV5BitCount: 32,
+        bV5Compression: BI_BITFIELDS,
+        bV5SizeImage: image.rgba.len() as u32,
+        bV5RedMask: 0xff0000,
+        bV5GreenMask: 0xff00,
+        bV5BlueMask: 0xff,
+        bV5AlphaMask: 0xff000000,
+        bV5CSType: 0x73524742, // LCS_sRGB
+        ..Default::default()
+    };
+    Block::new(header.bV5Size as usize + image.rgba.len(), |buf| {
+        let (head, data) = buf.split_at_mut(size_of::<BITMAPV5HEADER>());
+        unsafe {
+            ptr::write_unaligned(head.as_mut_ptr().cast(), header);
+        }
+        for (out, &[r, g, b, a]) in data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(image.rgba.as_chunks::<4>().0)
+        {
+            *out = [b, g, r, a];
+        }
+    })
+}
+
+pub fn copy(owner: HWND, (image, png): (Frame, Vec<u8>)) -> Result<Vec<u8>, Failure> {
+    let encoded = Block::new(png.len(), |buf| buf.copy_from_slice(&png))?;
+    let bitmap = dib(&image)?;
+    unsafe {
+        let format = RegisterClipboardFormatW(w!("PNG"));
+        if format == 0 {
+            return Err("Formato PNG indisponível.");
+        }
+        for attempt in 0..6 {
+            if OpenClipboard(owner) != 0 {
+                let result = if EmptyClipboard() != 0 {
+                    encoded
+                        .publish(format)
+                        .and_then(|_| bitmap.publish(CF_DIBV5 as u32))
+                } else {
+                    Err("Falha ao preparar a área de transferência.")
+                };
+                CloseClipboard();
+                return result.map(|_| png);
+            }
+            if attempt < 5 {
+                thread::sleep(Duration::from_millis(8));
+            }
+        }
+    }
+    Err("Área de transferência ocupada. Tente novamente.")
+}
+
+pub fn save(owner: HWND, bytes: &[u8]) -> Result<(), Failure> {
+    let mut path = [0u16; 32768];
+    for (out, c) in path.iter_mut().zip("Phoenix Print.png".encode_utf16()) {
+        *out = c;
+    }
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: w!("Imagem PNG\0*.png\0"),
+        lpstrDefExt: w!("png"),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        ..Default::default()
+    };
+    unsafe {
+        if GetSaveFileNameW(&mut dialog) == 0 {
+            return if CommDlgExtendedError() == 0 {
+                Ok(())
+            } else {
+                Err("Não foi possível abrir o diálogo de salvamento.")
+            };
+        }
+    }
+    let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    fs::write(OsString::from_wide(&path[..end]), bytes)
+        .map_err(|_| "Não foi possível gravar o PNG. Confira a pasta e as permissões.")
+}

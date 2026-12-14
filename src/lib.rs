@@ -99,8 +99,9 @@ impl Frame {
                 let row = if bottom { h - 1 - y } else { y };
                 (row * w + col) * 4
             };
-            // A native cutout already has coverage; a second mask would darken its edge.
-            if self.rgba[index(0, 0) + 3] != 255 {
+            // Preserve native cutouts. DWM can also leave a faint shadow outside
+            // the curve: intersect its coverage instead of multiplying alpha twice.
+            if self.rgba[index(0, 0) + 3] == 0 {
                 continue;
             }
             for y in 0..size {
@@ -111,8 +112,8 @@ impl Frame {
                     let i = index(x, y);
                     if coverage == 0.0 {
                         self.rgba[i..i + 4].fill(0);
-                    } else if self.rgba[i + 3] == 255 {
-                        self.rgba[i + 3] = (coverage * 255.0).round() as u8;
+                    } else {
+                        self.rgba[i + 3] = self.rgba[i + 3].min((coverage * 255.0).round() as u8);
                     }
                 }
             }

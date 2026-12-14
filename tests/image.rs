@@ -78,6 +78,16 @@ fn only_opaque_corners_receive_a_dpi_scaled_curve() {
             assert_eq!(row[8 * 4 + 3], 0);
         }
     }
+    data[3] = 15;
+    let shadow = Frame::read(
+        &data,
+        160,
+        bounds,
+        bounds,
+        Shape::Rounded { dip: 8, dpi: 96 },
+    )
+    .unwrap();
+    assert_eq!(decoded(&shadow)[3], 0);
     data[3] = 0;
     data[4..8].copy_from_slice(&[0, 0, 64, 64]);
     let image = Frame::read(
