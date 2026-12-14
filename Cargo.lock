@@ -141,6 +141,7 @@ dependencies = [
  "png",
  "windows",
  "windows-sys",
+ "winreg",
 ]
 
 [[package]]

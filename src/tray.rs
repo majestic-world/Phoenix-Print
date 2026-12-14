@@ -14,6 +14,7 @@ pub const WINDOW: i32 = 1;
 pub const SAVE: i32 = 2;
 pub const EXIT: i32 = 3;
 pub const REGION: i32 = 4;
+pub const STARTUP: i32 = 5;
 
 fn text<const N: usize>(field: &mut [u16; N], s: &str) {
     field.fill(0);
@@ -75,7 +76,7 @@ impl Tray {
             Shell_NotifyIconW(NIM_MODIFY, &self.0);
         }
     }
-    pub fn menu(&self, has_image: bool) -> i32 {
+    pub fn menu(&self, has_image: bool, startup: Option<bool>) -> i32 {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -98,6 +99,18 @@ impl Tray {
                 if has_image { MF_STRING } else { MF_GRAYED },
                 SAVE as usize,
                 w!("&Salvar última captura…"),
+            );
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            let flags = match startup {
+                Some(true) => MF_CHECKED,
+                Some(false) => MF_UNCHECKED,
+                None => MF_GRAYED,
+            };
+            AppendMenuW(
+                menu,
+                MF_STRING | flags,
+                STARTUP as usize,
+                w!("&Iniciar com o Windows"),
             );
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, EXIT as usize, w!("Sai&r"));

@@ -3,11 +3,13 @@
 mod keys;
 mod output;
 mod overlay;
+mod startup;
 mod tray;
 mod window;
 
 use overlay::preview::Preview;
 use phoenix_print::Frame;
+use startup::STARTUP;
 use std::sync::mpsc;
 use std::{
     path::PathBuf,
@@ -271,12 +273,21 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 preview = None;
                 remember(unsafe { GetForegroundWindow() });
                 let target = Target::from(PREVIOUS.load(Ordering::Relaxed) as HWND);
-                let action = match tray.menu(last.is_some()) {
+                let startup = STARTUP.enabled().ok();
+                let action = match tray.menu(last.is_some(), startup) {
                     tray::WINDOW => Some(keys::Action::Window(target)),
                     tray::REGION => Some(keys::Action::Region),
                     tray::SAVE if let Some(bytes) = &last => {
                         if let Err(err) = output::save(hwnd, bytes) {
                             tray.error(err);
+                        }
+                        None
+                    }
+                    tray::STARTUP if let Some(enabled) = startup => {
+                        if let Err(err) = STARTUP.set_enabled(!enabled) {
+                            tray.error(&format!(
+                                "Não foi possível alterar a inicialização com o Windows: {err}"
+                            ));
                         }
                         None
                     }

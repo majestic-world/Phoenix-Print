@@ -40,6 +40,7 @@ O PNG da janela preserva as dimensões físicas da moldura visível, sem margem 
 24. Como usuário, quero que o aplicativo aguarde sem capturar continuamente o desktop, para reduzir o consumo em repouso.
 25. Como usuário, quero encerrar pelo menu e liberar imediatamente os atalhos, para voltar ao comportamento configurado no Windows.
 26. Após salvar e copiar uma janela ou região, quero ver uma prévia com as dimensões no canto inferior direito, sem mudar o foco. Posso clicar para abrir o PNG ou fechar no ×. A prévia desaparece após quatro segundos ou antes da próxima captura.
+27. Quero poder marcar ou desmarcar “Iniciar com o Windows” na bandeja. A opção começa desativada e, quando marcada, abre o Phoenix Print na bandeja ao entrar na minha conta.
 
 ## Implementation Decisions
 
@@ -53,7 +54,7 @@ O PNG da janela preserva as dimensões físicas da moldura visível, sem margem 
 
 ### Estratégia técnica proposta para a primeira versão
 
-- Alvo inicial: Windows 11 x64. Usar as APIs nativas via windows-rs, com loop de mensagens Win32, ícone de notificação, instância única e recuperação após reinício do Explorer. O menu oferece Capturar região, Capturar janela, Salvar última captura e Sair. Desabilitar salvar até haver uma imagem válida.
+- Alvo inicial: Windows 11 x64. Usar as APIs nativas via windows-rs, com loop de mensagens Win32, ícone de notificação, instância única e recuperação após reinício do Explorer. O menu oferece Capturar região, Capturar janela, Salvar última captura, Iniciar com o Windows e Sair. Desabilitar salvar até haver uma imagem válida.
 - Registrar os dois atalhos globais sem repetição. Validar o comportamento com outro aplicativo em primeiro plano, não apenas o retorno de RegisterHotKey. Se necessário, usar interceptação seletiva de teclado em thread dedicada, apenas para encaminhar os dois comandos e suprimir seus eventos correspondentes. Não armazenar digitação nem processar imagens nessa rotina. Não alterar preferências globais silenciosamente. Se o conflito persistir, identificar o atalho indisponível e orientar a liberação no Windows, mantendo o menu funcional.
 - Para a região, começar com uma leitura pontual do desktop por BitBlt e sobreposição nativa com Direct2D. Usar coordenadas físicas com DPI por monitor, origens negativas e limites direito e inferior exclusivos. Se a topologia mudar durante a seleção, cancelar em vez de publicar um recorte desalinhado.
 - Para a janela, usar Windows Graphics Capture direcionado ao HWND por CreateForWindow, com Direct3D 11 e captura de cursor desativada. Conferir o tamanho útil do quadro contra os limites visíveis do DWM (DWMWA_EXTENDED_FRAME_BOUNDS). Não confundir a borda invisível de redimensionamento com a moldura. Descartar quadros inconsistentes durante redimensionamento; limitar a espera e liberar a sessão ao terminar.
