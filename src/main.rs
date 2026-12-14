@@ -6,9 +6,11 @@ mod overlay;
 mod tray;
 mod window;
 
+use overlay::preview::Preview;
 use phoenix_print::Frame;
 use std::sync::mpsc;
 use std::{
+    path::PathBuf,
     ptr::{null, null_mut},
     sync::atomic::{AtomicIsize, AtomicU32, Ordering},
     thread,
@@ -18,6 +20,7 @@ use window::Target;
 use windows_sys::{
     Win32::{
         Foundation::*,
+        Graphics::Dwm::DwmFlush,
         System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
     },
@@ -95,7 +98,18 @@ enum Request {
     Region(Frame),
 }
 
-fn submit(action: keys::Action, send: &mpsc::Sender<Request>, tray: &mut tray::Tray) {
+fn submit(
+    action: keys::Action,
+    send: &mpsc::Sender<Request>,
+    tray: &mut tray::Tray,
+    preview: &mut Option<Preview>,
+) {
+    // Wait for the compositor to remove the popup before freezing the desktop.
+    if preview.take().is_some() && matches!(action, keys::Action::Region) {
+        unsafe {
+            DwmFlush();
+        }
+    }
     let request = match action {
         keys::Action::Window(target) => Some(Request::Window(target)),
         keys::Action::Region => match overlay::capture(tray) {
@@ -118,7 +132,7 @@ fn submit(action: keys::Action, send: &mpsc::Sender<Request>, tray: &mut tray::T
 struct Capture {
     frame: Frame,
     png: Vec<u8>,
-    saved: Result<(), output::Failure>,
+    saved: Result<PathBuf, output::Failure>,
 }
 
 fn worker(
@@ -203,6 +217,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
     let id = hwnd as isize;
     thread::spawn(move || worker(id, requests, results));
     let mut last: Option<Vec<u8>> = None;
+    let mut preview: Option<Preview> = None;
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
         // WM_NULL only wakes an idle queue. If posting failed because the
@@ -212,10 +227,14 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 Ok(Capture { frame, png, saved }) => {
                     let copied = output::copy(hwnd, &frame, &png);
                     last = Some(png);
-                    match (saved,copied) {
-                        (Err(_),Err(_))=>tray.error("Falha ao copiar e salvar o PNG. Use Salvar última captura pelo menu da bandeja."),
-                        (Err(err),_)|(_,Err(err))=>tray.error(err),
-                        (Ok(()),Ok(()))=>{}
+                    match (saved, copied) {
+                        (Err(_), Err(_)) => tray.error(
+                            "Falha ao copiar e salvar o PNG. Use Salvar última captura pelo menu da bandeja.",
+                        ),
+                        (Err(err), _) | (_, Err(err)) => tray.error(err),
+                        (Ok(path), Ok(())) => {
+                            preview = Preview::show(&frame, path, tray.icon());
+                        }
                     }
                 }
                 Err(err) => {
@@ -228,11 +247,26 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
         if let Some(keys) = &keys
             && let Ok(action) = keys.actions.try_recv()
         {
-            submit(action, &send, &mut tray);
+            submit(action, &send, &mut tray, &mut preview);
+        }
+        if preview.as_ref().is_some_and(|p| p.hwnd == msg.hwnd)
+            && matches!(
+                msg.message,
+                WM_TIMER | WM_LBUTTONUP | WM_RBUTTONUP | WM_CLOSE
+            )
+        {
+            let popup = preview.take().unwrap();
+            if msg.message == WM_LBUTTONUP
+                && let Err(err) = popup.click(msg.pt)
+            {
+                tray.error(err);
+            }
+            continue;
         }
         match msg.message {
-            WM_TIMER if msg.wParam == tray::RESTORE => tray.restore(),
+            WM_TIMER if msg.hwnd == hwnd && msg.wParam == tray::RESTORE => tray.restore(),
             SHOW_MENU if keys::begin() => {
+                preview = None;
                 remember(unsafe { GetForegroundWindow() });
                 let target = Target::from(PREVIOUS.load(Ordering::Relaxed) as HWND);
                 let action = match tray.menu(last.is_some()) {
@@ -248,7 +282,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                     _ => None,
                 };
                 if let Some(action) = action {
-                    submit(action, &send, &mut tray);
+                    submit(action, &send, &mut tray, &mut preview);
                 } else {
                     keys::finish();
                 }

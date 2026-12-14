@@ -39,6 +39,7 @@ O PNG da janela preserva as dimensões físicas da moldura visível, sem margem 
 23. Como usuário, quero manter os demais atalhos do Windows, inclusive Win + Shift + S, para continuar usando as ferramentas do sistema.
 24. Como usuário, quero que o aplicativo aguarde sem capturar continuamente o desktop, para reduzir o consumo em repouso.
 25. Como usuário, quero encerrar pelo menu e liberar imediatamente os atalhos, para voltar ao comportamento configurado no Windows.
+26. Após salvar e copiar uma janela ou região, quero ver uma prévia com as dimensões no canto inferior direito, sem mudar o foco. Posso clicar para abrir o PNG ou fechar no ×. A prévia desaparece após quatro segundos ou antes da próxima captura.
 
 ## Implementation Decisions
 

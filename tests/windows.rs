@@ -196,6 +196,10 @@ impl Screenshots {
     }
 }
 
+fn preview() -> HWND {
+    unsafe { FindWindowW(w!("PhoenixPrint.Preview"), null()) }
+}
+
 fn png_clipboard(saved: &Screenshots) -> (u32, u32, Vec<u8>) {
     unsafe {
         until(|| OpenClipboard(null_mut()) != 0);
@@ -208,6 +212,7 @@ fn png_clipboard(saved: &Screenshots) -> (u32, u32, Vec<u8>) {
         assert!(!GetClipboardData(17).is_null(), "CF_DIBV5");
         CloseClipboard();
         saved.verify(&png);
+        until(|| !preview().is_null() && IsWindowVisible(preview()) != 0);
         let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
         let mut data = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut data).unwrap();
@@ -422,6 +427,10 @@ fn select_regions(target: HWND, count: usize, saved: &Screenshots) {
                     && WindowFromPoint(POINT { x: 220, y: 180 }) == overlay()
             });
             assert_eq!(WindowFromPoint(POINT { x: 220, y: 180 }), overlay());
+            assert!(
+                preview().is_null(),
+                "a prévia não deve entrar no próximo recorte"
+            );
             now.elapsed()
         };
         let before = GetClipboardSequenceNumber();
@@ -529,6 +538,19 @@ fn select_regions(target: HWND, count: usize, saved: &Screenshots) {
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
         wait_for_png(before);
         assert_eq!(png_clipboard(saved), (1, 1, vec![0, 0, 0, 255]));
+        assert_eq!(GetForegroundWindow(), target);
+        let mut popup = RECT::default();
+        assert_ne!(GetWindowRect(preview(), &mut popup), 0);
+        let unit = (popup.right - popup.left) as f32 / 320.0;
+        let button = POINT {
+            x: popup.right - (24.0 * unit) as i32,
+            y: popup.bottom - (28.0 * unit) as i32,
+        };
+        assert_eq!(WindowFromPoint(button), preview());
+        SetCursorPos(button.x, button.y);
+        mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        until(|| preview().is_null());
+        assert_eq!(GetForegroundWindow(), target);
     }
 }
 fn check_square_windows(target: HWND, saved: &Screenshots) {
@@ -548,6 +570,24 @@ fn check_square_windows(target: HWND, saved: &Screenshots) {
                 ShowWindow(target, SW_MAXIMIZE);
             }
             UpdateWindow(target);
+            // Give the thumbnail a known non-grey subject. The actual screenshot
+            // and preview must agree on channel order and aspect ratio.
+            let subject = 0x815626;
+            if maximized {
+                let dc = GetDC(target);
+                let mut client = RECT::default();
+                GetClientRect(target, &mut client);
+                let brush = GetStockObject(DC_BRUSH);
+                SetDCBrushColor(dc, subject);
+                FillRect(dc, &client, brush);
+                let circle = CreateSolidBrush(0x5381ff);
+                let old = SelectObject(dc, circle);
+                let unit = client.bottom.min(client.right) / 10;
+                Ellipse(dc, unit, unit, unit * 4, unit * 4);
+                SelectObject(dc, old);
+                DeleteObject(circle);
+                ReleaseDC(target, dc);
+            }
             DwmFlush();
             let mut bounds = RECT::default();
             assert_eq!(
@@ -575,6 +615,36 @@ fn check_square_windows(target: HWND, saved: &Screenshots) {
                 )
             );
             assert_ne!(rgba[3], 0, "canto quadrado cortado");
+            assert_eq!(GetForegroundWindow(), target);
+            if maximized {
+                let mut popup = RECT::default();
+                assert_ne!(GetWindowRect(preview(), &mut popup), 0);
+                let now = Instant::now();
+                eprintln!(
+                    "Prévia visível: {},{} {}×{}",
+                    popup.left,
+                    popup.top,
+                    popup.right - popup.left,
+                    popup.bottom - popup.top
+                );
+                DwmFlush();
+                let dc = GetDC(null_mut());
+                let center = GetPixel(
+                    dc,
+                    (popup.left + popup.right) / 2,
+                    (popup.top + popup.bottom) / 2,
+                );
+                ReleaseDC(null_mut(), dc);
+                assert_eq!(
+                    center, subject,
+                    "cor do centro da prévia diferente da janela"
+                );
+                let mid = (height / 2 * width + width / 2) as usize * 4;
+                assert_eq!(&rgba[mid..mid + 4], &[0x26, 0x56, 0x81, 255]);
+                until(|| preview().is_null());
+                assert!(now.elapsed() >= Duration::from_secs(3));
+                assert_eq!(GetForegroundWindow(), target);
+            }
         }
         ShowWindow(target, SW_RESTORE);
     }

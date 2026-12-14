@@ -138,7 +138,7 @@ fn screenshots_folder() -> Result<PathBuf, Failure> {
     }
 }
 
-pub fn autosave(png: &[u8]) -> Result<(), Failure> {
+pub fn autosave(png: &[u8]) -> Result<PathBuf, Failure> {
     const ERROR: &str = "Não foi possível salvar em Capturas de Tela. Use Salvar última captura pelo menu da bandeja.";
     let folder = screenshots_folder()?;
     let mut time = SYSTEMTIME::default();
@@ -170,7 +170,7 @@ pub fn autosave(png: &[u8]) -> Result<(), Failure> {
         let _ = fs::remove_file(path);
         return Err(ERROR);
     }
-    Ok(())
+    Ok(path)
 }
 
 pub fn save(owner: HWND, bytes: &[u8]) -> Result<(), Failure> {

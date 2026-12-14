@@ -1,3 +1,5 @@
+pub mod preview;
+
 use phoenix_print::{Frame, Rect, Shape, Surface};
 use std::{
     ptr::{null, null_mut},
@@ -106,6 +108,23 @@ impl Bitmap {
     }
     fn crop(&self, rect: Rect) -> Result<Frame, &'static str> {
         let (width, height) = (rect.width(), rect.height());
+        let (buffer, bits) = Self::dib(width, height)?;
+        unsafe {
+            if BitBlt(
+                buffer.dc, 0, 0, width, height, self.dc, rect.left, rect.top, SRCCOPY,
+            ) == 0
+                || GdiFlush() == 0
+            {
+                return Err(ERROR);
+            }
+            let stride = width as usize * 4;
+            let data = slice::from_raw_parts(bits, stride * height as usize);
+            Surface::new(data, stride, rect)
+                .crop(rect, Shape::Desktop)
+                .ok_or(ERROR)
+        }
+    }
+    fn dib(width: i32, height: i32) -> Result<(Self, *mut u8), &'static str> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -120,21 +139,29 @@ impl Bitmap {
         };
         let mut bits = null_mut();
         unsafe {
-            let bmp = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            let buffer = Self::new(self.dc, bmp)?;
-            if BitBlt(
-                buffer.dc, 0, 0, width, height, self.dc, rect.left, rect.top, SRCCOPY,
-            ) == 0
-                || GdiFlush() == 0
-            {
-                return Err(ERROR);
-            }
-            let stride = width as usize * 4;
-            let data = slice::from_raw_parts(bits.cast::<u8>(), stride * height as usize);
-            Surface::new(data, stride, rect)
-                .crop(rect, Shape::Desktop)
-                .ok_or(ERROR)
+            let bmp = CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            Ok((Self::new(null_mut(), bmp)?, bits.cast()))
         }
+    }
+    fn present(&self, hwnd: HWND, w: i32, h: i32) -> Result<(), &'static str> {
+        let size = SIZE { cx: w, cy: h };
+        if unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                null_mut(),
+                null(),
+                &size,
+                self.dc,
+                &POINT::default(),
+                0,
+                null(),
+                ULW_OPAQUE,
+            )
+        } == 0
+        {
+            return Err(ERROR);
+        }
+        Ok(())
     }
 }
 impl Drop for Bitmap {
@@ -319,22 +346,7 @@ impl Overlay {
                 TextOutW(dc, x + 10, y + 6, text.as_ptr(), text.len() as i32);
                 SelectObject(dc, previous);
             }
-            let size = SIZE { cx: w, cy: h };
-            if UpdateLayeredWindow(
-                self.hwnd,
-                null_mut(),
-                null(),
-                &size,
-                dc,
-                &POINT::default(),
-                0,
-                null(),
-                ULW_OPAQUE,
-            ) == 0
-            {
-                return Err(ERROR);
-            }
-            Ok(())
+            self.canvas.present(self.hwnd, w, h)
         }
     }
 

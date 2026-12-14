@@ -83,6 +83,9 @@ impl Tray {
             Shell_NotifyIconW(NIM_MODIFY, &self.0);
         }
     }
+    pub fn icon(&self) -> HICON {
+        self.0.hIcon
+    }
     pub fn menu(&self, has_image: bool) -> i32 {
         unsafe {
             let menu = CreatePopupMenu();
