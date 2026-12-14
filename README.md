@@ -14,7 +14,7 @@
 
 Cada captura vai para a área de transferência e é salva em PNG na pasta **Capturas de Tela**. Clique na prévia para abrir o arquivo.
 
-No menu da bandeja, você pode desativar as prévias ou ativar **Iniciar com o Windows**.
+Na bandeja, você pode desativar as prévias, ativar **Iniciar com o Windows** ou **Verificar atualizações**. Se houver uma versão estável mais nova, o Phoenix Print baixa o instalador do GitHub e pede confirmação antes de abri-lo.
 
 ## Compilar
 
@@ -27,7 +27,7 @@ make build
 <details>
 <summary>Instalador e publicação</summary>
 
-Com o Inno Setup 6 instalado, rode `make dist` para gerar o instalador em `dist/`.
+Com o Inno Setup 6 instalado, rode `make dist` para gerar `dist/PhoenixPrint-Setup.exe`.
 
 Para publicar, use Git, PowerShell 7.4+ e GitHub CLI autenticado (`gh auth login`).
 

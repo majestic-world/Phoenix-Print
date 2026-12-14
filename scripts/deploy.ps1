@@ -95,7 +95,7 @@ try {
     $version = ($metadata.packages | Where-Object name -eq 'phoenix-print').version
     if (!$version) { throw 'Pacote phoenix-print não encontrado no Cargo.toml.' }
     $tag = "v$version"
-    $asset = "dist/Phoenix Print Installer $tag.exe"
+    $asset = 'dist/PhoenixPrint-Setup.exe'
     $release = @('release', 'create', $tag, $asset, '--repo', "github.com/$repo",
                  '--target', $commit, '--title', "Phoenix Print $tag", '--generate-notes')
     $mode = $DryRun ? 'Prévia' : 'Deploy'

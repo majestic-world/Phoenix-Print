@@ -6,6 +6,7 @@ mod overlay;
 mod preferences;
 mod startup;
 mod tray;
+mod update;
 mod window;
 
 use overlay::preview::Preview;
@@ -228,6 +229,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
         false
     });
     let mut preview: Option<Preview> = None;
+    let mut update = None;
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
         // WM_NULL only wakes an idle queue. If posting failed because the
@@ -283,35 +285,40 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 remember(unsafe { GetForegroundWindow() });
                 let target = Target::from(PREVIOUS.load(Ordering::Relaxed) as HWND);
                 let startup = STARTUP.enabled().ok();
-                let action = match tray.menu(last.is_some(), startup, show_previews) {
-                    tray::WINDOW => Some(keys::Action::Window(target)),
-                    tray::REGION => Some(keys::Action::Region),
-                    tray::SAVE if let Some(bytes) = &last => {
-                        if let Err(err) = output::save(hwnd, bytes) {
-                            tray.error(err);
+                let action =
+                    match tray.menu(last.is_some(), startup, show_previews, update.is_some()) {
+                        tray::WINDOW => Some(keys::Action::Window(target)),
+                        tray::REGION => Some(keys::Action::Region),
+                        tray::SAVE if let Some(bytes) = &last => {
+                            if let Err(err) = output::save(hwnd, bytes) {
+                                tray.error(err);
+                            }
+                            None
                         }
-                        None
-                    }
-                    tray::STARTUP if let Some(enabled) = startup => {
-                        if let Err(err) = STARTUP.set_enabled(!enabled) {
-                            tray.error(&format!(
-                                "Não foi possível alterar a inicialização com o Windows: {err}"
-                            ));
+                        tray::STARTUP if let Some(enabled) = startup => {
+                            if let Err(err) = STARTUP.set_enabled(!enabled) {
+                                tray.error(&format!(
+                                    "Não foi possível alterar a inicialização com o Windows: {err}"
+                                ));
+                            }
+                            None
                         }
-                        None
-                    }
-                    tray::PREVIEWS => {
-                        match PREFERENCES.set_show_previews(!show_previews) {
-                            Ok(()) => show_previews = !show_previews,
-                            Err(err) => tray.error(&format!(
-                                "Não foi possível salvar a preferência de prévias: {err}"
-                            )),
+                        tray::PREVIEWS => {
+                            match PREFERENCES.set_show_previews(!show_previews) {
+                                Ok(()) => show_previews = !show_previews,
+                                Err(err) => tray.error(&format!(
+                                    "Não foi possível salvar a preferência de prévias: {err}"
+                                )),
+                            }
+                            None
                         }
-                        None
-                    }
-                    tray::EXIT => break,
-                    _ => None,
-                };
+                        tray::UPDATE => {
+                            update = Some(update::start(hwnd));
+                            None
+                        }
+                        tray::EXIT => break,
+                        _ => None,
+                    };
                 if let Some(action) = action {
                     submit(action, &send, &mut tray, &mut preview);
                 } else {
@@ -322,6 +329,19 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             },
+        }
+        // A menu or selection loop may have consumed the worker's wake-up.
+        // Wait for captures to finish before offering to close the app.
+        if let Some(receiver) = &update
+            && keys::begin()
+        {
+            if let Ok(result) = receiver.try_recv() {
+                update = None;
+                if update::present(hwnd, result) {
+                    break;
+                }
+            }
+            keys::finish();
         }
     }
     unsafe {

@@ -16,6 +16,7 @@ pub const EXIT: i32 = 3;
 pub const REGION: i32 = 4;
 pub const STARTUP: i32 = 5;
 pub const PREVIEWS: i32 = 6;
+pub const UPDATE: i32 = 7;
 
 fn text<const N: usize>(field: &mut [u16; N], s: &str) {
     field.fill(0);
@@ -77,7 +78,13 @@ impl Tray {
             Shell_NotifyIconW(NIM_MODIFY, &self.0);
         }
     }
-    pub fn menu(&self, has_image: bool, startup: Option<bool>, show_previews: bool) -> i32 {
+    pub fn menu(
+        &self,
+        has_image: bool,
+        startup: Option<bool>,
+        show_previews: bool,
+        checking: bool,
+    ) -> i32 {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -125,6 +132,21 @@ impl Tray {
                 w!("Mostrar &prévia após a captura"),
             );
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            if checking {
+                AppendMenuW(
+                    menu,
+                    MF_GRAYED,
+                    UPDATE as usize,
+                    w!("Verificando atualizações…"),
+                );
+            } else {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    UPDATE as usize,
+                    w!("Verificar &atualizações"),
+                );
+            }
             AppendMenuW(menu, MF_STRING, EXIT as usize, w!("Sai&r"));
             let mut cursor = POINT::default();
             GetCursorPos(&mut cursor);

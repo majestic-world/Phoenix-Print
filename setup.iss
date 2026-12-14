@@ -41,7 +41,7 @@ DisableProgramGroupPage=yes
 ; Uncomment the following line to run in non administrative install mode (install for current user only).
 ;PrivilegesRequired=lowest
 OutputDir={#ProjectDir}dist
-OutputBaseFilename={#MyAppName} Installer v{#MyAppVersion}
+OutputBaseFilename=PhoenixPrint-Setup
 SetupIconFile={#ProjectDir}assets\phoenix-print.ico
 SolidCompression=yes
 WizardStyle=modern windows11
