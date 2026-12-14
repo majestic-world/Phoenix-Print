@@ -180,6 +180,7 @@ struct Overlay {
     foreground: HWND,
     bounds: Rect,
     font: HFONT,
+    outline: HPEN,
 }
 impl Drop for Overlay {
     fn drop(&mut self) {
@@ -191,6 +192,7 @@ impl Drop for Overlay {
             UnregisterHotKey(self.hwnd, VK_ESCAPE as i32);
             DestroyWindow(self.hwnd);
             DeleteObject(self.font);
+            DeleteObject(self.outline);
         }
     }
 }
@@ -254,6 +256,18 @@ impl Overlay {
                 0,
                 w!("Segoe UI"),
             );
+            let dash = [4, 3];
+            let outline = ExtCreatePen(
+                (PS_GEOMETRIC | PS_USERSTYLE | PS_ENDCAP_FLAT) as u32,
+                2,
+                &LOGBRUSH {
+                    lbStyle: BS_SOLID,
+                    lbColor: 0xdedede,
+                    lbHatch: 0,
+                },
+                dash.len() as u32,
+                dash.as_ptr(),
+            );
             let overlay = Self {
                 hwnd,
                 screen,
@@ -261,7 +275,11 @@ impl Overlay {
                 foreground: GetForegroundWindow(),
                 bounds,
                 font,
+                outline,
             };
+            if outline.is_null() {
+                return Err(ERROR);
+            }
             // Publish the first complete frame before making the popup visible.
             overlay.paint(None)?;
             // A tray app does not necessarily have foreground activation rights.
@@ -312,15 +330,29 @@ impl Overlay {
                 {
                     return Err(ERROR);
                 }
-                let brush = GetStockObject(DC_BRUSH);
-                SetDCBrushColor(dc, 0x3d71ff);
-                let outline = RECT {
-                    left: r.left - 1,
-                    top: r.top - 1,
-                    right: r.right + 1,
-                    bottom: r.bottom + 1,
-                };
-                FrameRect(dc, &outline, brush);
+                // Anchor each dash sequence at the top or left so the opposite
+                // edge can move without making the stationary edges crawl.
+                let left = (r.left - 1).max(1);
+                let top = (r.top - 1).max(1);
+                let right = (r.right + 1).min(w - 1);
+                let bottom = (r.bottom + 1).min(h - 1);
+                let point = |x, y| POINT { x, y };
+                let edges = [
+                    point(left - 1, top),
+                    point(right + 1, top),
+                    point(left - 1, bottom),
+                    point(right + 1, bottom),
+                    point(left, top - 1),
+                    point(left, bottom + 1),
+                    point(right, top - 1),
+                    point(right, bottom + 1),
+                ];
+                let previous = SelectObject(dc, self.outline);
+                let drawn = PolyPolyline(dc, edges.as_ptr(), [2; 4].as_ptr(), 4);
+                SelectObject(dc, previous);
+                if drawn == 0 {
+                    return Err(ERROR);
+                }
                 let text: Vec<_> = format!("{} × {} px", r.width(), r.height())
                     .encode_utf16()
                     .collect();
@@ -339,6 +371,7 @@ impl Overlay {
                     right: x + size.cx + 20,
                     bottom: y + size.cy + 12,
                 };
+                let brush = GetStockObject(DC_BRUSH);
                 SetDCBrushColor(dc, 0x241e1c);
                 FillRect(dc, &label, brush);
                 SetBkMode(dc, TRANSPARENT as i32);

@@ -484,6 +484,7 @@ fn select_regions(target: HWND, count: usize, saved: &Screenshots) {
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
             let hwnd = overlay();
             let mut samples = Vec::new();
+            let mut border = Vec::new();
             if i == 0 {
                 // Repeated foreground events for the same app must not dismiss
                 // a drag. Check the composed frame, not just the window handle.
@@ -499,7 +500,19 @@ fn select_regions(target: HWND, count: usize, saved: &Screenshots) {
                 for x in (250..410).step_by(8) {
                     SetCursorPos(x, 240);
                     DwmFlush();
-                    samples.push((overlay(), GetPixel(dc, 119, 180), GetPixel(dc, 55, 380)));
+                    samples.push((overlay(), GetPixel(dc, 55, 380)));
+                }
+                // Sample two full dash periods on the black fixture, across
+                // both pixels of each stroke and the inside of the selection.
+                for offset in 0..14 {
+                    border.push([
+                        GetPixel(dc, 118, 170 + offset),
+                        GetPixel(dc, 119, 170 + offset),
+                        GetPixel(dc, 120, 170 + offset),
+                        GetPixel(dc, 160 + offset, 138),
+                        GetPixel(dc, 160 + offset, 139),
+                        GetPixel(dc, 160 + offset, 140),
+                    ]);
                 }
                 ReleaseDC(null_mut(), dc);
             }
@@ -512,16 +525,25 @@ fn select_regions(target: HWND, count: usize, saved: &Screenshots) {
             let (w, h, rgba) = png_clipboard(saved);
             assert_eq!((w, h), (300, 140));
             assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
-            if let Some(&(_, _, shade)) = samples.first() {
+            if let Some(&(_, shade)) = samples.first() {
                 assert_ne!(shade, 0);
                 assert_ne!(shade, 0x00ff00);
                 assert!(
                     samples
                         .iter()
-                        .all(|&(window, _, outside)| window == hwnd && outside == shade),
+                        .all(|&(window, outside)| window == hwnd && outside == shade),
                     "{samples:?}"
                 );
-                assert_eq!(samples.last().unwrap().1, 0x3d71ff, "{samples:?}");
+                assert_eq!(border[..7], border[7..]);
+                for edge in [0, 3] {
+                    for row in &border {
+                        assert_eq!(row[edge], row[edge + 1]);
+                        assert_eq!(row[edge + 2], 0);
+                    }
+                    let light = border.iter().filter(|row| row[edge] >= 0xc0c0c0).count();
+                    assert_eq!(light, 8, "{border:?}");
+                    assert_eq!(border.iter().filter(|row| row[edge] == 0).count(), 6);
+                }
                 eprintln!("Seleção visível e estável durante 20 movimentos");
             }
         }
