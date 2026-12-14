@@ -12,6 +12,7 @@ use std::{
     ptr::{null, null_mut},
     sync::atomic::{AtomicIsize, AtomicU32, Ordering},
     thread,
+    time::Duration,
 };
 use window::Target;
 use windows_sys::{
@@ -100,7 +101,24 @@ fn worker(
     results: mpsc::Sender<Result<(Frame, Vec<u8>), String>>,
 ) {
     let mut graphics = None;
-    for request in requests {
+    loop {
+        // Keep the device warm only for a burst of captures. Once released,
+        // wait indefinitely for user input rather than waking on a timer.
+        let request = if graphics.is_some() {
+            match requests.recv_timeout(Duration::from_millis(750)) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    graphics = None;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(request) = requests.recv() else {
+                break;
+            };
+            request
+        };
         let result = (|| {
             let frame = match request {
                 Request::Region(frame) => frame,

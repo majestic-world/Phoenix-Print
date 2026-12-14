@@ -3,6 +3,7 @@
 //! This test owns the foreground and replaces the session clipboard.
 use std::{
     io::Cursor,
+    os::windows::io::AsRawHandle,
     process::{Child, Command},
     ptr::{null, null_mut},
     thread,
@@ -12,11 +13,47 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{DataExchange::*, Memory::*},
+        System::{DataExchange::*, Memory::*, ProcessStatus::*, Threading::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::w,
 };
+
+fn resources(app: &App) -> (usize, u32, u64) {
+    unsafe {
+        let process = app.0.as_raw_handle();
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+        let mut handles = 0;
+        assert_ne!(
+            GetProcessMemoryInfo(
+                process,
+                (&raw mut counters).cast(),
+                size_of_val(&counters) as u32
+            ),
+            0
+        );
+        assert_ne!(GetProcessHandleCount(process, &mut handles), 0);
+        let mut created = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        assert_ne!(
+            GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user),
+            0
+        );
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime);
+        (
+            counters.PrivateUsage / 1024,
+            handles,
+            ticks(kernel) + ticks(user),
+        )
+    }
+}
+
+fn p95(samples: &mut [Duration]) -> Duration {
+    samples.sort();
+    samples[(samples.len() * 95).div_ceil(100) - 1]
+}
 
 struct App(Child);
 impl Drop for App {
@@ -184,8 +221,18 @@ fn capture_on_windows() {
         UpdateWindow(target);
         UpdateWindow(bg);
         eprintln!("Janela controlada pronta em {:?}", start.elapsed());
+        let bench = std::env::var_os("PHOENIX_BENCH").is_some();
+        let count = if bench { 20 } else { 2 };
+        let mut windows = Vec::new();
         let mut first = None;
-        for color in [0x0000ff, 0x00ff00] {
+        if bench {
+            eprintln!(
+                "Repouso inicial (KiB privados, handles, ticks CPU): {:?}",
+                resources(&app)
+            );
+        }
+        for i in 0..count {
+            let color = if i % 2 == 0 { 0x0000ff } else { 0x00ff00 };
             let dc = GetDC(bg);
             let brush = CreateSolidBrush(color);
             FillRect(
@@ -214,10 +261,13 @@ fn capture_on_windows() {
             });
             let elapsed = now.elapsed();
             let (w, h, rgba) = png_clipboard();
-            eprintln!(
-                "janela {w}×{h} {elapsed:?} desde início {:?}",
-                start.elapsed()
-            );
+            if i == 0 {
+                eprintln!("Primeira janela {w}×{h} {elapsed:?}");
+            }
+            windows.push(elapsed);
+            if bench && (i == 1 || i == count - 1) {
+                eprintln!("Após {} janelas: {:?}", i + 1, resources(&app));
+            }
             assert_eq!(
                 (w, h),
                 (
@@ -274,11 +324,7 @@ fn capture_on_windows() {
 
         let mut selections = Vec::new();
         let mut copies = Vec::new();
-        for i in 0..if std::env::var_os("PHOENIX_BENCH").is_some() {
-            20
-        } else {
-            2
-        } {
+        for i in 0..count {
             until(|| GetForegroundWindow() == target);
             selections.push(select());
             let (start, end) = if i % 2 == 0 {
@@ -289,10 +335,6 @@ fn capture_on_windows() {
             SetCursorPos(start.0, start.1);
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
             SetCursorPos(end.0, end.1);
-            if i == 0 && std::env::var_os("PHOENIX_PREVIEW").is_some() {
-                let pause = Instant::now();
-                until(|| pause.elapsed() > Duration::from_secs(4));
-            }
             let before = GetClipboardSequenceNumber();
             let now = Instant::now();
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
@@ -305,15 +347,25 @@ fn capture_on_windows() {
             assert_eq!((w, h), (300, 140));
             assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
         }
-        selections.sort();
-        copies.sort();
-        let p95 = (selections.len() * 95).div_ceil(100) - 1;
         eprintln!(
-            "n={} seleção p95 {:?}, cópia p95 {:?}",
-            selections.len(),
-            selections[p95],
-            copies[p95]
+            "n={count} p95 janela {:?}, seleção {:?}, cópia {:?}",
+            p95(&mut windows),
+            p95(&mut selections),
+            p95(&mut copies)
         );
+        if bench {
+            let idle = Instant::now();
+            until(|| idle.elapsed() >= Duration::from_secs(2));
+            let before = resources(&app);
+            let now = Instant::now();
+            until(|| now.elapsed() >= Duration::from_secs(1));
+            let after = resources(&app);
+            eprintln!(
+                "Repouso final {:?}; CPU em um núcleo {:.3}%",
+                after,
+                (after.2 - before.2) as f64 / 100000.0 / now.elapsed().as_secs_f64()
+            );
+        }
         DestroyWindow(target);
         DestroyWindow(bg);
     }

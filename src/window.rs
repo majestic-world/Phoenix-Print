@@ -202,6 +202,7 @@ impl Capture {
             unsafe {
                 context.Unmap(&staging, 0);
             }
+            frame.Close()?;
             image.ok_or_else(|| Error::new(E_FAIL, "Não foi possível isolar a janela."))
         })();
         let _ = pool.RemoveFrameArrived(token);

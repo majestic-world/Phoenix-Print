@@ -20,6 +20,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility"
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus"] }
+
 [profile.release]
 lto = "thin"
 strip = true
