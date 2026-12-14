@@ -73,7 +73,7 @@ impl Preview {
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 class.lpszClassName,
-                w!("Phoenix Print — Captura salva e copiada"),
+                w!("Phoenix Print — Captura de tela criada"),
                 WS_POPUP,
                 left,
                 top,
@@ -145,7 +145,7 @@ impl Preview {
                 SelectObject(dc, old);
                 DeleteObject(font);
             };
-            label(50, 8, 14, 600, 0xffffff, "Captura salva e copiada");
+            label(50, 8, 14, 600, 0xffffff, "Captura de tela criada");
             label(
                 50,
                 28,
