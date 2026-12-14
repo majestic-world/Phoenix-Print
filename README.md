@@ -44,3 +44,15 @@ make dist
 ```
 
 O comando compila a versão release e gera `dist/Phoenix Print Installer v<versão>.exe`. A versão vem do [Cargo.toml](./Cargo.toml).
+
+### Publicar no GitHub
+
+Além dos requisitos de build, use Git, PowerShell 7.4 ou superior e GitHub CLI (`gh`). Autentique-se com `gh auth login` em uma conta com permissão de escrita no repositório `origin`.
+
+Atualize a versão em `Cargo.toml` e rode `cargo check` para sincronizar o `Cargo.lock`. Use `make deploy-preview` para gerar o instalador e conferir o destino, a tag e o anexo sem publicar. Faça commit das mudanças e envie a `main` ao GitHub.
+
+```powershell
+make deploy
+```
+
+O comando exige a `main` limpa e sincronizada com `origin/main`. Ele executa `make dist`, publica a release com notas automáticas e o instalador anexado e traz a nova tag `v<versão>` para o Git local. Uma versão como `0.2.0-rc.1` gera uma pré-release. Tags existentes não são sobrescritas.
