@@ -11,6 +11,7 @@ pub const EVENT: u32 = WM_APP + 1;
 pub const WINDOW: i32 = 1;
 pub const SAVE: i32 = 2;
 pub const EXIT: i32 = 3;
+pub const REGION: i32 = 4;
 
 fn text<const N: usize>(field: &mut [u16; N], s: &str) {
     field.fill(0);
@@ -80,6 +81,12 @@ impl Tray {
             if menu.is_null() {
                 return 0;
             }
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                REGION as usize,
+                w!("Capturar &região\tPrtSc"),
+            );
             AppendMenuW(
                 menu,
                 MF_STRING,

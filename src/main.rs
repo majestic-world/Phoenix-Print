@@ -2,6 +2,7 @@
 
 mod keys;
 mod output;
+mod overlay;
 mod tray;
 mod window;
 
@@ -78,6 +79,19 @@ unsafe extern "system" fn focus(
 
 enum Request {
     Window(Option<Target>),
+    Region(Frame),
+}
+
+fn select(send: &mpsc::Sender<Request>, tray: &mut tray::Tray) -> bool {
+    match overlay::capture() {
+        Ok(Some(frame)) => send.send(Request::Region(frame)).is_ok(),
+        Ok(None) => false,
+        Err(err) => {
+            eprintln!("{err}");
+            tray.error(err);
+            false
+        }
+    }
 }
 
 fn worker(
@@ -89,6 +103,7 @@ fn worker(
     for request in requests {
         let result = (|| {
             let frame = match request {
+                Request::Region(frame) => frame,
                 Request::Window(target) => {
                     let target = target.ok_or("Nenhuma janela disponível.")?;
                     let device = match &graphics {
@@ -121,7 +136,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
     let keys = keys::Keys::install(hwnd);
     if keys.is_none() {
         tray.error(
-            "Alt + Print Screen indisponível. Libere o atalho em outros aplicativos ou use o menu.",
+            "Print Screen e Alt + Print Screen indisponíveis. Libere os atalhos em outros apps ou em Configurações > Acessibilidade > Teclado. Use o menu da bandeja.",
         );
     }
     remember(unsafe { GetForegroundWindow() });
@@ -161,9 +176,13 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
             }
             WM_HOTKEY if msg.hwnd == hwnd => {
                 if !busy && let Some(keys) = &keys {
-                    busy = send
-                        .send(Request::Window(Target::from(keys.target(msg.lParam))))
-                        .is_ok();
+                    busy = match msg.wParam as i32 {
+                        keys::WINDOW => send
+                            .send(Request::Window(Target::from(keys.target(msg.lParam))))
+                            .is_ok(),
+                        keys::REGION => select(&send, &mut tray),
+                        _ => false,
+                    };
                 }
             }
             // A nested menu loop could otherwise consume the worker's completion message.
@@ -171,6 +190,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 remember(unsafe { GetForegroundWindow() });
                 let target = Target::from(PREVIOUS.load(Ordering::Relaxed) as HWND);
                 match tray.menu(last.is_some()) {
+                    tray::REGION => busy = select(&send, &mut tray),
                     tray::WINDOW => busy = send.send(Request::Window(target)).is_ok(),
                     tray::SAVE if let Some(bytes) = &last => {
                         if let Err(err) = output::save(hwnd, bytes) {

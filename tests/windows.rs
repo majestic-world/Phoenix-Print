@@ -241,6 +241,79 @@ fn capture_on_windows() {
             }
             first = Some(corners);
         }
+        let overlay = || FindWindowW(w!("PhoenixPrint.Selection"), null());
+        let select = || {
+            let now = Instant::now();
+            key(VK_SNAPSHOT, false);
+            key(VK_SNAPSHOT, true);
+            until(|| {
+                !overlay().is_null()
+                    && IsWindowVisible(overlay()) != 0
+                    && WindowFromPoint(POINT { x: 220, y: 180 }) == overlay()
+            });
+            assert_eq!(WindowFromPoint(POINT { x: 220, y: 180 }), overlay());
+            now.elapsed()
+        };
+        let before = GetClipboardSequenceNumber();
+        let elapsed = select();
+        eprintln!("Primeira seleção {elapsed:?}");
+        let original = overlay();
+        key(VK_SNAPSHOT, false);
+        key(VK_SNAPSHOT, true);
+        assert_eq!(overlay(), original);
+        key(VK_ESCAPE, false);
+        key(VK_ESCAPE, true);
+        until(|| overlay().is_null());
+        assert_eq!(GetClipboardSequenceNumber(), before);
+
+        select();
+        SetCursorPos(200, 160);
+        mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        until(|| overlay().is_null());
+        assert_eq!(GetClipboardSequenceNumber(), before);
+
+        let mut selections = Vec::new();
+        let mut copies = Vec::new();
+        for i in 0..if std::env::var_os("PHOENIX_BENCH").is_some() {
+            20
+        } else {
+            2
+        } {
+            until(|| GetForegroundWindow() == target);
+            selections.push(select());
+            let (start, end) = if i % 2 == 0 {
+                ((120, 140), (420, 280))
+            } else {
+                ((420, 280), (120, 140))
+            };
+            SetCursorPos(start.0, start.1);
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            SetCursorPos(end.0, end.1);
+            if i == 0 && std::env::var_os("PHOENIX_PREVIEW").is_some() {
+                let pause = Instant::now();
+                until(|| pause.elapsed() > Duration::from_secs(4));
+            }
+            let before = GetClipboardSequenceNumber();
+            let now = Instant::now();
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            until(|| {
+                GetClipboardSequenceNumber() != before
+                    && IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))) != 0
+            });
+            copies.push(now.elapsed());
+            let (w, h, rgba) = png_clipboard();
+            assert_eq!((w, h), (300, 140));
+            assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
+        }
+        selections.sort();
+        copies.sort();
+        let p95 = (selections.len() * 95).div_ceil(100) - 1;
+        eprintln!(
+            "n={} seleção p95 {:?}, cópia p95 {:?}",
+            selections.len(),
+            selections[p95],
+            copies[p95]
+        );
         DestroyWindow(target);
         DestroyWindow(bg);
     }

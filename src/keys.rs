@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 };
 
 pub const WINDOW: i32 = 1;
+pub const REGION: i32 = 2;
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 static HELD: AtomicBool = AtomicBool::new(false);
 
@@ -32,12 +33,17 @@ unsafe extern "system" fn handler(code: i32, kind: WPARAM, data: LPARAM) -> LRES
                 let modified = [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]
                     .iter()
                     .any(|&key| GetAsyncKeyState(key as i32) < 0);
-                if !release && !modified && event.flags & LLKHF_ALTDOWN != 0 {
+                if !release && !modified {
+                    let action = if event.flags & LLKHF_ALTDOWN != 0 {
+                        WINDOW
+                    } else {
+                        REGION
+                    };
                     let owner = OWNER.load(Ordering::Relaxed) as HWND;
                     if PostMessageW(
                         owner,
                         WM_HOTKEY,
-                        WINDOW as usize,
+                        action as usize,
                         GetForegroundWindow() as isize,
                     ) != 0
                     {
@@ -87,8 +93,16 @@ impl Keys {
             });
         }
         let _ = worker.join();
-        (unsafe { RegisterHotKey(owner, WINDOW, MOD_NOREPEAT | MOD_ALT, VK_SNAPSHOT as u32) } != 0)
-            .then_some(Self { owner, hook: None })
+        unsafe {
+            if RegisterHotKey(owner, WINDOW, MOD_NOREPEAT | MOD_ALT, VK_SNAPSHOT as u32) == 0 {
+                return None;
+            }
+            if RegisterHotKey(owner, REGION, MOD_NOREPEAT, VK_SNAPSHOT as u32) == 0 {
+                UnregisterHotKey(owner, WINDOW);
+                return None;
+            }
+        }
+        Some(Self { owner, hook: None })
     }
 
     pub fn target(&self, param: LPARAM) -> HWND {
@@ -107,6 +121,7 @@ impl Drop for Keys {
                 let _ = worker.join();
             } else {
                 UnregisterHotKey(self.owner, WINDOW);
+                UnregisterHotKey(self.owner, REGION);
             }
         }
     }
