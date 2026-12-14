@@ -1,0 +1,92 @@
+use phoenix_print::{Frame, Rect, Shape};
+use std::io::Cursor;
+
+fn decoded(image: &Frame) -> Vec<u8> {
+    let bytes = image.png().unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (image.width, image.height));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    pixels
+}
+
+#[test]
+fn physical_crop_crosses_origin_in_all_directions() {
+    let desktop = Rect::new(-2, -1, 2, 1);
+    let pixels = [0; 20]
+        .into_iter()
+        .chain([
+            1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 0, 0, 0, 0, 0,
+        ])
+        .collect::<Vec<u8>>();
+    for (a, b) in [
+        ((-1, 0), (1, 1)),
+        ((1, 0), (-1, 1)),
+        ((-1, 1), (1, 0)),
+        ((1, 1), (-1, 0)),
+    ] {
+        let area = Rect::selection(desktop, a, b).unwrap();
+        let image = Frame::read(&pixels, 20, desktop, area, Shape::Desktop).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(decoded(&image), [6, 5, 4, 255, 9, 8, 7, 255]);
+    }
+    assert!(Rect::selection(desktop, (1, 1), (1, 0)).is_none());
+    assert!(Rect::selection(desktop, (0, 0), (1, 0)).is_none());
+    let last = Rect::selection(desktop, (1, 0), (8, 8)).unwrap();
+    assert_eq!(
+        decoded(&Frame::read(&pixels, 20, desktop, last, Shape::Desktop).unwrap()),
+        [12, 11, 10, 255]
+    );
+}
+
+#[test]
+fn preserve_native_alpha_and_black_without_dark_fringes() {
+    let rect = Rect::new(0, 0, 4, 1);
+    let pixels = [0, 0, 0, 255, 1, 2, 3, 0, 0, 32, 128, 128, 255, 0, 0, 255];
+    let frame = Frame::read(&pixels, 16, rect, rect, Shape::Window).unwrap();
+    assert_eq!(
+        decoded(&frame),
+        [0, 0, 0, 255, 0, 0, 0, 0, 255, 64, 0, 128, 0, 0, 255, 255]
+    );
+}
+
+#[test]
+fn only_opaque_corners_receive_a_dpi_scaled_curve() {
+    let bounds = Rect::new(0, 0, 40, 40);
+    let mut data = [20, 45, 200, 255].repeat(1600);
+    for dpi in [96, 120, 144, 192] {
+        let image =
+            Frame::read(&data, 160, bounds, bounds, Shape::Rounded { dip: 8, dpi }).unwrap();
+        let rgba = decoded(&image);
+        assert_eq!((image.width, image.height), (40, 40));
+        for i in [0, 39, 1560, 1599] {
+            assert_eq!(rgba[i * 4 + 3], 0);
+        }
+        let row = &rgba[..160];
+        assert!(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| (1..255).contains(&p[3]) && p[..3] == [200, 45, 20])
+        );
+        assert_eq!(&row[80..84], [200, 45, 20, 255]);
+        if dpi == 96 {
+            assert_eq!(row[8 * 4 + 3], 255);
+        }
+        if dpi == 192 {
+            assert_eq!(row[8 * 4 + 3], 0);
+        }
+    }
+    data[3] = 0;
+    data[4..8].copy_from_slice(&[0, 0, 64, 64]);
+    let image = Frame::read(
+        &data,
+        160,
+        bounds,
+        bounds,
+        Shape::Rounded { dip: 4, dpi: 96 },
+    )
+    .unwrap();
+    assert_eq!(&decoded(&image)[4..8], [255, 0, 0, 64]);
+}
