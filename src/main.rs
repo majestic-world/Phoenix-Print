@@ -115,10 +115,16 @@ fn submit(action: keys::Action, send: &mpsc::Sender<Request>, tray: &mut tray::T
     keys::finish();
 }
 
+struct Capture {
+    frame: Frame,
+    png: Vec<u8>,
+    saved: Result<(), output::Failure>,
+}
+
 fn worker(
     owner: isize,
     requests: mpsc::Receiver<Request>,
-    results: mpsc::Sender<Result<(Frame, Vec<u8>), String>>,
+    results: mpsc::Sender<Result<Capture, String>>,
 ) {
     let mut graphics = None;
     loop {
@@ -160,7 +166,8 @@ fn worker(
                 }
             };
             let png = frame.png().map_err(|_| "Falha ao gerar PNG.")?;
-            Ok((frame, png))
+            let saved = output::autosave(&png);
+            Ok(Capture { frame, png, saved })
         })();
         if results.send(result).is_err() {
             break;
@@ -201,8 +208,16 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
         // WM_NULL only wakes an idle queue. If posting failed because the
         // queue was full, any pending message also drains the channels.
         if let Ok(result) = receive.try_recv() {
-            match result.and_then(|data| output::copy(hwnd, data).map_err(String::from)) {
-                Ok(bytes) => last = Some(bytes),
+            match result {
+                Ok(Capture { frame, png, saved }) => {
+                    let copied = output::copy(hwnd, &frame, &png);
+                    last = Some(png);
+                    match (saved,copied) {
+                        (Err(_),Err(_))=>tray.error("Falha ao copiar e salvar o PNG. Use Salvar última captura pelo menu da bandeja."),
+                        (Err(err),_)|(_,Err(err))=>tray.error(err),
+                        (Ok(()),Ok(()))=>{}
+                    }
+                }
                 Err(err) => {
                     eprintln!("{err}");
                     tray.error(&err);

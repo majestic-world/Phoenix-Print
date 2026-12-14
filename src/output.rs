@@ -1,18 +1,27 @@
 use phoenix_print::Frame;
 use std::{
     ffi::OsString,
-    fs,
+    fs::{self, File},
+    io::{ErrorKind, Write},
     mem::{forget, size_of},
     os::windows::ffi::OsStringExt,
+    path::PathBuf,
     ptr, thread,
     time::Duration,
 };
+use windows::core::PWSTR;
 use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{DataExchange::*, Memory::*, Ole::CF_DIBV5},
-        UI::Controls::Dialogs::*,
+        System::{
+            Com::CoTaskMemFree, DataExchange::*, Memory::*, Ole::CF_DIBV5,
+            SystemInformation::GetLocalTime,
+        },
+        UI::{
+            Controls::Dialogs::*,
+            Shell::{FOLDERID_Screenshots, KF_FLAG_CREATE, SHGetKnownFolderPath},
+        },
     },
     core::w,
 };
@@ -82,9 +91,9 @@ fn dib(image: &Frame) -> Result<ClipboardBlock, Failure> {
     )
 }
 
-pub fn copy(owner: HWND, (image, png): (Frame, Vec<u8>)) -> Result<Vec<u8>, Failure> {
-    let encoded = ClipboardBlock::new(png.len(), |buf| buf.copy_from_slice(&png))?;
-    let bitmap = dib(&image)?;
+pub fn copy(owner: HWND, image: &Frame, png: &[u8]) -> Result<(), Failure> {
+    let encoded = ClipboardBlock::new(png.len(), |buf| buf.copy_from_slice(png))?;
+    let bitmap = dib(image)?;
     unsafe {
         let format = RegisterClipboardFormatW(w!("PNG"));
         if format == 0 {
@@ -100,7 +109,7 @@ pub fn copy(owner: HWND, (image, png): (Frame, Vec<u8>)) -> Result<Vec<u8>, Fail
                     Err("Falha ao preparar a área de transferência.")
                 };
                 CloseClipboard();
-                return result.map(|_| png);
+                return result;
             }
             if attempt < 5 {
                 thread::sleep(Duration::from_millis(8));
@@ -108,6 +117,60 @@ pub fn copy(owner: HWND, (image, png): (Frame, Vec<u8>)) -> Result<Vec<u8>, Fail
         }
     }
     Err("Área de transferência ocupada. Tente novamente.")
+}
+
+fn screenshots_folder() -> Result<PathBuf, Failure> {
+    unsafe {
+        let mut path = ptr::null_mut();
+        let hr = SHGetKnownFolderPath(
+            &FOLDERID_Screenshots,
+            KF_FLAG_CREATE as u32,
+            ptr::null_mut(),
+            &mut path,
+        );
+        let result = if hr < 0 {
+            Err("Não foi possível abrir a pasta Capturas de Tela do Windows.")
+        } else {
+            Ok(PathBuf::from(OsString::from_wide(PWSTR(path).as_wide())))
+        };
+        CoTaskMemFree(path.cast());
+        result
+    }
+}
+
+pub fn autosave(png: &[u8]) -> Result<(), Failure> {
+    const ERROR: &str = "Não foi possível salvar em Capturas de Tela. Use Salvar última captura pelo menu da bandeja.";
+    let folder = screenshots_folder()?;
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut time) };
+    let stamp = format!(
+        "Captura de tela {:04}-{:02}-{:02} {:02}{:02}{:02}-{:03}",
+        time.wYear,
+        time.wMonth,
+        time.wDay,
+        time.wHour,
+        time.wMinute,
+        time.wSecond,
+        time.wMilliseconds
+    );
+    let mut path = folder.join(format!("{stamp}.png"));
+    let mut suffix = 1;
+    let mut file = loop {
+        match File::create_new(&path) {
+            Ok(file) => break file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                suffix += 1;
+                path.set_file_name(format!("{stamp} ({suffix}).png"));
+            }
+            Err(_) => return Err(ERROR),
+        }
+    };
+    if file.write_all(png).is_err() {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(ERROR);
+    }
+    Ok(())
 }
 
 pub fn save(owner: HWND, bytes: &[u8]) -> Result<(), Failure> {

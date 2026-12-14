@@ -15,6 +15,7 @@ use windows_sys::{
 };
 
 const CANCEL: u32 = WM_APP + 10;
+const CHECK_FOCUS: u32 = WM_APP + 11;
 static ACTIVE_OVERLAY: AtomicIsize = AtomicIsize::new(0);
 
 pub fn foreground_changed(hwnd: HWND) {
@@ -23,7 +24,7 @@ pub fn foreground_changed(hwnd: HWND) {
     let overlay = ACTIVE_OVERLAY.load(Ordering::Relaxed) as HWND;
     if !overlay.is_null() && hwnd != overlay {
         unsafe {
-            PostMessageW(overlay, CANCEL, 0, 0);
+            PostMessageW(overlay, CHECK_FOCUS, 0, 0);
         }
     }
 }
@@ -36,7 +37,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 PostMessageW(hwnd, CANCEL, 0, 0);
                 0
             }
-            WM_ERASEBKGND => 1,
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as _,
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
     }
@@ -148,6 +149,8 @@ impl Drop for Bitmap {
 struct Overlay {
     hwnd: HWND,
     screen: Bitmap,
+    canvas: Bitmap,
+    foreground: HWND,
     bounds: Rect,
     font: HFONT,
 }
@@ -170,6 +173,10 @@ impl Overlay {
         let bounds = desktop();
         let screen = Bitmap::freeze(bounds)?;
         unsafe {
+            let canvas = Bitmap::new(
+                screen.dc,
+                CreateCompatibleBitmap(screen.dc, bounds.width(), bounds.height()),
+            )?;
             let class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: GetModuleHandleW(null()),
@@ -181,7 +188,7 @@ impl Overlay {
                 return Err(ERROR);
             }
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 class.lpszClassName,
                 w!("Phoenix Print — Seleção"),
                 WS_POPUP,
@@ -223,9 +230,13 @@ impl Overlay {
             let overlay = Self {
                 hwnd,
                 screen,
+                canvas,
+                foreground: GetForegroundWindow(),
                 bounds,
                 font,
             };
+            // Publish the first complete frame before making the popup visible.
+            overlay.paint(None)?;
             // A tray app does not necessarily have foreground activation rights.
             // Allow Esc before the first click without taking focus from the target.
             if RegisterHotKey(hwnd, VK_ESCAPE as i32, MOD_NOREPEAT, VK_ESCAPE as u32) != 0 {
@@ -240,24 +251,27 @@ impl Overlay {
             }
             ACTIVE_OVERLAY.store(hwnd as isize, Ordering::Relaxed);
             SetCursor(class.hCursor);
-            overlay.paint(None);
             Ok(overlay)
         }
     }
 
-    fn paint(&self, area: Option<Rect>) {
+    fn paint(&self, area: Option<Rect>) -> Result<(), &'static str> {
         unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(self.hwnd, &mut ps);
+            // Never clear the visible surface. The compositor keeps showing
+            // the previous frame while the next selection is being composed.
+            let dc = self.canvas.dc;
             let (w, h) = (self.bounds.width(), self.bounds.height());
-            PatBlt(dc, 0, 0, w, h, BLACKNESS);
             let shade = BLENDFUNCTION {
                 SourceConstantAlpha: 144,
                 ..Default::default()
             };
-            GdiAlphaBlend(dc, 0, 0, w, h, self.screen.dc, 0, 0, w, h, shade);
+            if PatBlt(dc, 0, 0, w, h, BLACKNESS) == 0
+                || GdiAlphaBlend(dc, 0, 0, w, h, self.screen.dc, 0, 0, w, h, shade) == 0
+            {
+                return Err(ERROR);
+            }
             if let Some(r) = area {
-                BitBlt(
+                if BitBlt(
                     dc,
                     r.left,
                     r.top,
@@ -267,7 +281,10 @@ impl Overlay {
                     r.left,
                     r.top,
                     SRCCOPY,
-                );
+                ) == 0
+                {
+                    return Err(ERROR);
+                }
                 let brush = GetStockObject(DC_BRUSH);
                 SetDCBrushColor(dc, 0x3d71ff);
                 let outline = RECT {
@@ -302,11 +319,26 @@ impl Overlay {
                 TextOutW(dc, x + 10, y + 6, text.as_ptr(), text.len() as i32);
                 SelectObject(dc, previous);
             }
-            EndPaint(self.hwnd, &ps);
+            let size = SIZE { cx: w, cy: h };
+            if UpdateLayeredWindow(
+                self.hwnd,
+                null_mut(),
+                null(),
+                &size,
+                dc,
+                &POINT::default(),
+                0,
+                null(),
+                ULW_OPAQUE,
+            ) == 0
+            {
+                return Err(ERROR);
+            }
+            Ok(())
         }
     }
 
-    fn select(&self, tray: &mut crate::tray::Tray) -> Option<Rect> {
+    fn select(&self, tray: &mut crate::tray::Tray) -> Result<Option<Rect>, &'static str> {
         let mut start = None;
         let mut area = None;
         let mut msg = MSG::default();
@@ -315,13 +347,13 @@ impl Overlay {
             loop {
                 if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                     PostQuitMessage(0);
-                    return None;
+                    return Ok(None);
                 }
                 if msg.hwnd == self.hwnd
                     && msg.message == WM_HOTKEY
                     && msg.wParam == VK_ESCAPE as usize
                 {
-                    return None;
+                    return Ok(None);
                 }
                 if msg.message == WM_TIMER && msg.wParam == crate::tray::RESTORE {
                     tray.restore();
@@ -331,14 +363,19 @@ impl Overlay {
                     continue;
                 }
                 if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
-                    return None;
+                    return Ok(None);
                 }
                 if msg.hwnd == self.hwnd {
                     let point = (msg.pt.x - self.bounds.left, msg.pt.y - self.bounds.top);
                     match msg.message {
-                        CANCEL | WM_RBUTTONDOWN => return None,
-                        WM_PAINT => {
-                            self.paint(area);
+                        CANCEL | WM_RBUTTONDOWN => return Ok(None),
+                        CHECK_FOCUS => {
+                            // Foreground events can be delayed or repeated by Windows.
+                            let active = GetForegroundWindow();
+                            if !active.is_null() && active != self.foreground && active != self.hwnd
+                            {
+                                return Ok(None);
+                            }
                             continue;
                         }
                         WM_LBUTTONDOWN => {
@@ -346,11 +383,14 @@ impl Overlay {
                             start = Some(point);
                         }
                         WM_MOUSEMOVE | WM_LBUTTONUP if start.is_some() => {
-                            area = extent.drag(start.unwrap(), point);
+                            let next = extent.drag(start.unwrap(), point);
                             if msg.message == WM_LBUTTONUP {
-                                return area;
+                                return Ok(next);
                             }
-                            InvalidateRect(self.hwnd, null(), 0);
+                            if next != area {
+                                self.paint(next)?;
+                                area = next;
+                            }
                         }
                         _ => {}
                     }
@@ -363,7 +403,7 @@ impl Overlay {
 
 pub fn capture(tray: &mut crate::tray::Tray) -> Result<Option<Frame>, &'static str> {
     let overlay = Overlay::open()?;
-    let Some(area) = overlay.select(tray) else {
+    let Some(area) = overlay.select(tray)? else {
         return Ok(None);
     };
     if desktop() != overlay.bounds {

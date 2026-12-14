@@ -33,7 +33,7 @@ O PNG da janela preserva as dimensões físicas da moldura visível, sem margem 
 17. Como usuário, quero preservar cantos retos em janelas quadradas, maximizadas ou encaixadas com bordas retas, para não perder conteúdo.
 18. Como usuário de aplicativos personalizados, quero preservar a transparência nativa quando disponível, para respeitar a forma original da janela.
 19. Como usuário, quero colar a captura com Ctrl + V sem diálogo de confirmação, para continuar trabalhando no aplicativo de destino.
-20. Como usuário, quero salvar a última captura em PNG pelo menu da bandeja, para escolher o destino sem acumular arquivos automaticamente.
+20. Como usuário, quero que cada captura de região ou janela seja salva automaticamente em PNG na pasta Capturas de Tela do Windows, além da cópia para a área de transferência. Pelo menu da bandeja, quero poder salvar outra cópia no destino que eu escolher.
 21. Como usuário, quero poder iniciar os dois tipos de captura pelo menu, para usá-los sem teclado e sem capturar o próprio menu.
 22. Como usuário, quero receber orientação quando houver conflito de atalho ou falha de captura, para corrigir o problema sem receber uma imagem de outra janela.
 23. Como usuário, quero manter os demais atalhos do Windows, inclusive Win + Shift + S, para continuar usando as ferramentas do sistema.
@@ -57,7 +57,7 @@ O PNG da janela preserva as dimensões físicas da moldura visível, sem margem 
 - Para a região, começar com uma leitura pontual do desktop por BitBlt e sobreposição nativa com Direct2D. Usar coordenadas físicas com DPI por monitor, origens negativas e limites direito e inferior exclusivos. Se a topologia mudar durante a seleção, cancelar em vez de publicar um recorte desalinhado.
 - Para a janela, usar Windows Graphics Capture direcionado ao HWND por CreateForWindow, com Direct3D 11 e captura de cursor desativada. Conferir o tamanho útil do quadro contra os limites visíveis do DWM (DWMWA_EXTENDED_FRAME_BOUNDS). Não confundir a borda invisível de redimensionamento com a moldura. Descartar quadros inconsistentes durante redimensionamento; limitar a espera e liberar a sessão ao terminar.
 - Preservar o alfa útil da superfície. Quando faltar o recorte dos cantos, usar a região explícita da janela ou uma máscara suavizada baseada na geometria efetiva, estado, preferência do DWM e DPI. A preferência isolada não comprova o formato. Não aplicar raio fixo a todas as janelas, nem aplicar duas vezes a suavização. Não remover cores por semelhança com preto, branco ou fundo. Se não for possível isolar a janela com confiança, comunicar a limitação em vez de publicar um recorte contaminado.
-- Converter a superfície para PNG RGBA com alfa não pré-multiplicado, respeitando o formato de origem e a distância entre linhas. Preparar PNG e CF_DIBV5 para a área de transferência antes de substituir o conteúdo anterior. Cancelamento, falha de aquisição ou codificação e indisponibilidade da área de transferência não devem apagar a captura anterior. Informar falhas de publicação. Manter somente a última captura bem-sucedida em memória para salvamento explícito, sem gravação automática.
+- Converter a superfície para PNG RGBA com alfa não pré-multiplicado, respeitando o formato de origem e a distância entre linhas. Preparar PNG e CF_DIBV5 para a área de transferência antes de substituir o conteúdo anterior. Salvar o mesmo PNG na pasta Capturas de Tela configurada no Windows, sem sobrescrever arquivos. Cancelamento, falha de aquisição ou codificação não geram arquivos nem apagam a captura anterior. Informar falhas de gravação ou cópia sem impedir a outra saída. Manter a última captura em memória para salvamento explícito.
 - Inicializar antecipadamente os recursos essenciais, aguardar eventos sem sondagem contínua e manter a codificação fora da interface. Reutilizar recursos gráficos enquanto isso beneficiar a latência sem reter quadros desnecessários.
 
 ## Testing Decisions
@@ -95,7 +95,7 @@ Priorizar a latência até a seleção interativa. Medir separadamente 4K e múl
 
 ## Out of Scope
 
-Editor, anotações, gravação, OCR, histórico, upload, captura com rolagem, salvamento automático, painel complexo de configurações, atualizador, outras plataformas e contorno de proteções de captura. Não substituir Win + Shift + S.
+Editor, anotações, gravação, OCR, histórico, upload, captura com rolagem, painel complexo de configurações, atualizador, outras plataformas e contorno de proteções de captura. Não substituir Win + Shift + S.
 
 ## Further Notes
 

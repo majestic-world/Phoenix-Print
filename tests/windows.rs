@@ -2,19 +2,30 @@
 //! Run with an interactive, disposable Windows session and Phoenix Print closed.
 //! This test owns the foreground and replaces the session clipboard.
 use std::{
+    collections::HashSet,
+    ffi::OsString,
+    fs,
     io::Cursor,
-    os::windows::io::AsRawHandle,
+    os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    path::PathBuf,
     process::{Child, Command},
     ptr::{null, null_mut},
     thread,
     time::{Duration, Instant},
 };
+use windows::core::PWSTR;
 use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{DataExchange::*, Memory::*, ProcessStatus::*, Threading::*},
-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        System::{Com::CoTaskMemFree, DataExchange::*, Memory::*, ProcessStatus::*, Threading::*},
+        UI::{
+            Accessibility::NotifyWinEvent,
+            HiDpi::*,
+            Input::KeyboardAndMouse::*,
+            Shell::{FOLDERID_Screenshots, KF_FLAG_CREATE, SHGetKnownFolderPath},
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
@@ -134,7 +145,58 @@ fn wait_for_png(before: u32) {
     });
 }
 
-fn png_clipboard() -> (u32, u32, Vec<u8>) {
+struct Screenshots {
+    folder: PathBuf,
+    existing: HashSet<PathBuf>,
+}
+impl Screenshots {
+    fn new() -> Self {
+        let folder = unsafe {
+            let mut path = null_mut();
+            assert_eq!(
+                SHGetKnownFolderPath(
+                    &FOLDERID_Screenshots,
+                    KF_FLAG_CREATE as u32,
+                    null_mut(),
+                    &mut path
+                ),
+                0
+            );
+            let folder = PathBuf::from(OsString::from_wide(PWSTR(path).as_wide()));
+            CoTaskMemFree(path.cast());
+            folder
+        };
+        eprintln!("Validando PNGs em {}", folder.display());
+        let existing = fs::read_dir(&folder)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        Self { folder, existing }
+    }
+    fn verify(&self, png: &[u8]) {
+        // Each completed capture adds one file. Never touch pre-existing files
+        // or remove anything unless its contents match this fixture's clipboard.
+        let mut files = fs::read_dir(&self.folder)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| {
+                p.extension().is_some_and(|ext| ext == "png") && !self.existing.contains(p)
+            });
+        let path = files.next().expect("PNG não salvo");
+        assert!(
+            files.next().is_none(),
+            "PNG extra após cancelar ou repetir atalho"
+        );
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            bytes.ends_with(b"IEND\xaeB`\x82") && png.starts_with(&bytes),
+            "PNG salvo diferente do clipboard"
+        );
+        fs::remove_file(path).unwrap();
+    }
+}
+
+fn png_clipboard(saved: &Screenshots) -> (u32, u32, Vec<u8>) {
     unsafe {
         until(|| OpenClipboard(null_mut()) != 0);
         let h = GetClipboardData(RegisterClipboardFormatW(w!("PNG")));
@@ -145,6 +207,7 @@ fn png_clipboard() -> (u32, u32, Vec<u8>) {
         GlobalUnlock(h);
         assert!(!GetClipboardData(17).is_null(), "CF_DIBV5");
         CloseClipboard();
+        saved.verify(&png);
         let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
         let mut data = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut data).unwrap();
@@ -246,12 +309,13 @@ fn capture_on_windows() {
         eprintln!("Janela controlada pronta em {:?}", start.elapsed());
         let bench = std::env::var_os("PHOENIX_BENCH").is_some();
         let count = if bench { 20 } else { 4 };
-        capture_windows(&app, target, bg, bounds, count, bench);
-        select_regions(target, count);
+        let saved = Screenshots::new();
+        capture_windows(&app, target, bg, bounds, count, bench, &saved);
+        select_regions(target, count, &saved);
         if bench {
             measure_idle(&app, "após a série");
         }
-        check_square_windows(target);
+        check_square_windows(target, &saved);
         if bench {
             measure_idle(&app, "após maximizar");
         }
@@ -261,7 +325,15 @@ fn capture_on_windows() {
     }
 }
 
-fn capture_windows(app: &App, target: HWND, bg: HWND, bounds: RECT, count: usize, bench: bool) {
+fn capture_windows(
+    app: &App,
+    target: HWND,
+    bg: HWND,
+    bounds: RECT,
+    count: usize,
+    bench: bool,
+    saved: &Screenshots,
+) {
     unsafe {
         let mut windows = Vec::new();
         let mut first = None;
@@ -294,7 +366,7 @@ fn capture_windows(app: &App, target: HWND, bg: HWND, bounds: RECT, count: usize
             key(VK_MENU, true);
             wait_for_png(before);
             let elapsed = now.elapsed();
-            let (w, h, rgba) = png_clipboard();
+            let (w, h, rgba) = png_clipboard(saved);
             if i == 0 {
                 eprintln!("Primeira janela {w}×{h} {elapsed:?}");
             }
@@ -341,7 +413,7 @@ fn capture_windows(app: &App, target: HWND, bg: HWND, bounds: RECT, count: usize
     }
 }
 
-fn select_regions(target: HWND, count: usize) {
+fn select_regions(target: HWND, count: usize, saved: &Screenshots) {
     unsafe {
         let overlay = || FindWindowW(w!("PhoenixPrint.Selection"), null());
         let select = || {
@@ -405,15 +477,48 @@ fn select_regions(target: HWND, count: usize) {
             };
             SetCursorPos(start.0, start.1);
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            let hwnd = overlay();
+            let mut samples = Vec::new();
+            if i == 0 {
+                // Repeated foreground events for the same app must not dismiss
+                // a drag. Check the composed frame, not just the window handle.
+                NotifyWinEvent(
+                    EVENT_SYSTEM_FOREGROUND,
+                    target,
+                    OBJID_WINDOW,
+                    CHILDID_SELF as i32,
+                );
+                let dc = GetDC(null_mut());
+                SetCursorPos(250, 230);
+                DwmFlush();
+                for x in (250..410).step_by(8) {
+                    SetCursorPos(x, 240);
+                    DwmFlush();
+                    samples.push((overlay(), GetPixel(dc, 119, 180), GetPixel(dc, 55, 380)));
+                }
+                ReleaseDC(null_mut(), dc);
+            }
             SetCursorPos(end.0, end.1);
             let before = GetClipboardSequenceNumber();
             let now = Instant::now();
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
             wait_for_png(before);
             copies.push(now.elapsed());
-            let (w, h, rgba) = png_clipboard();
+            let (w, h, rgba) = png_clipboard(saved);
             assert_eq!((w, h), (300, 140));
             assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
+            if let Some(&(_, _, shade)) = samples.first() {
+                assert_ne!(shade, 0);
+                assert_ne!(shade, 0x00ff00);
+                assert!(
+                    samples
+                        .iter()
+                        .all(|&(window, _, outside)| window == hwnd && outside == shade),
+                    "{samples:?}"
+                );
+                assert_eq!(samples.last().unwrap().1, 0x3d71ff, "{samples:?}");
+                eprintln!("Seleção visível e estável durante 20 movimentos");
+            }
         }
         eprintln!(
             "n={count} p95 seleção {:?}, cópia {:?}",
@@ -427,10 +532,10 @@ fn select_regions(target: HWND, count: usize) {
         let before = GetClipboardSequenceNumber();
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
         wait_for_png(before);
-        assert_eq!(png_clipboard(), (1, 1, vec![0, 0, 0, 255]));
+        assert_eq!(png_clipboard(saved), (1, 1, vec![0, 0, 0, 255]));
     }
 }
-fn check_square_windows(target: HWND) {
+fn check_square_windows(target: HWND, saved: &Screenshots) {
     unsafe {
         let square = DWMWCP_DONOTROUND;
         assert_eq!(
@@ -465,7 +570,7 @@ fn check_square_windows(target: HWND) {
             key(VK_SNAPSHOT, true);
             key(VK_MENU, true);
             wait_for_png(before);
-            let (width, height, rgba) = png_clipboard();
+            let (width, height, rgba) = png_clipboard(saved);
             assert_eq!(
                 (width, height),
                 (
