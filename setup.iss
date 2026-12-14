@@ -2,12 +2,17 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 ; Non-commercial use only
 
+#define ProjectDir AddBackslash(SourcePath)
 #define MyAppName "Phoenix Print"
-#define MyAppVersion "1.0"
+#define MyAppVersion ReadIni(ProjectDir + "Cargo.toml", "package", "version")
+#if MyAppVersion == ""
+  #error Missing [package].version in Cargo.toml
+#endif
+; Windows file versions cannot include SemVer prerelease or build metadata.
+#define Before(str Value, str Sep) Copy(Value, 1, Pos(Sep, Value + Sep) - 1)
 #define MyAppPublisher "Majestic World Studio"
 #define MyAppURL "https://github.com/majestic-world/Phoenix-Print"
 #define MyAppExeName "phoenix-print.exe"
-#define ProjectDir AddBackslash(SourcePath)
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application. Do not use the same AppId value in installers for other applications.
@@ -15,6 +20,7 @@
 AppId={{60FAE362-84FF-41CB-AF2D-97B2FA7D93A0}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#Before(Before(MyAppVersion, "-"), "+")}
 ;AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
