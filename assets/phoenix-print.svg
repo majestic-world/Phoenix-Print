@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Phoenix Print</title>
+  <defs>
+    <linearGradient id="graphite" x1=".1" x2=".85" y2="1">
+      <stop stop-color="#40424d"/>
+      <stop offset=".5" stop-color="#2a2c36"/>
+      <stop offset="1" stop-color="#1c1e27"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".25" y2="1">
+      <stop stop-color="#676977"/>
+      <stop offset=".45" stop-color="#353842"/>
+      <stop offset="1" stop-color="#15161d"/>
+    </linearGradient>
+    <linearGradient id="gold" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#ffdb93"/>
+      <stop offset=".38" stop-color="#f8cc7a"/>
+      <stop offset=".72" stop-color="#f0c472"/>
+      <stop offset="1" stop-color="#dda953"/>
+    </linearGradient>
+    <filter id="depth" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dy="3" dx="0" stdDeviation="2.5" flood-color="#090913" flood-opacity=".65"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="url(#graphite)" stroke="url(#rim)" stroke-width="2" filter="url(#depth)"/>
+  <g fill="url(#gold)" filter="url(#depth)">
+    <path fill="none" stroke="url(#gold)" stroke-width="13" d="M83 44H61Q44 44 44 61V83 M173 44H195Q212 44 212 61V83 M212 173V195Q212 212 195 212H173 M83 212H61Q44 212 44 195V173"/>
+    <path fill-rule="evenodd" d="M62 62C83 81 111 79 135 100L118 77C143 95 164 88 178 107C193 111 199 123 191 139C191 128 181 124 172 126C144 130 145 170 78 192C97 178 105 162 106 151C87 140 75 129 68 106C82 117 97 120 114 123C87 109 66 95 62 62Z M152 104L163 115L176 115C169 109 160 108 152 104Z"/>
+    <path d="M169 144Q172 163 190 166Q172 169 169 188Q166 169 148 166Q166 163 169 144"/>
+  </g>
+</svg>

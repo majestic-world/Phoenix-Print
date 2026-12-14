@@ -227,22 +227,24 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                 Ok(Capture { frame, png, saved }) => {
                     let copied = output::copy(hwnd, &frame, &png);
                     last = Some(png);
+                    // A visible preview must never block the next shortcut.
+                    keys::finish();
                     match (saved, copied) {
                         (Err(_), Err(_)) => tray.error(
                             "Falha ao copiar e salvar o PNG. Use Salvar última captura pelo menu da bandeja.",
                         ),
                         (Err(err), _) | (_, Err(err)) => tray.error(err),
                         (Ok(path), Ok(())) => {
-                            preview = Preview::show(&frame, path, tray.icon());
+                            preview = Preview::show(&frame, path);
                         }
                     }
                 }
                 Err(err) => {
                     eprintln!("{err}");
                     tray.error(&err);
+                    keys::finish();
                 }
             }
-            keys::finish();
         }
         if let Some(keys) = &keys
             && let Ok(action) = keys.actions.try_recv()

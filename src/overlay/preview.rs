@@ -35,7 +35,7 @@ impl Drop for Preview {
 }
 
 impl Preview {
-    pub fn show(frame: &Frame, file: PathBuf, icon: HICON) -> Option<Self> {
+    pub fn show(frame: &Frame, file: PathBuf) -> Option<Self> {
         unsafe {
             let mut point = POINT::default();
             GetCursorPos(&mut point);
@@ -104,17 +104,22 @@ impl Preview {
             footer.fill([0x24, 0x1e, 0x1c, 255]);
             thumbnail(frame, image, width as usize, iw as usize, ih as usize);
             let dc = canvas.dc;
-            DrawIconEx(
-                dc,
-                px(14),
-                photo + px(16),
-                icon,
-                px(24),
-                px(24),
-                0,
-                null_mut(),
-                DI_NORMAL,
-            );
+            let size = px(24);
+            let icon = crate::tray::icon(size);
+            if !icon.is_null() {
+                DrawIconEx(
+                    dc,
+                    px(14),
+                    photo + px(16),
+                    icon,
+                    size,
+                    size,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                DestroyIcon(icon);
+            }
             SetBkMode(dc, TRANSPARENT as i32);
             let label = |x, y, size, weight, color, text: &str| {
                 let font = CreateFontW(

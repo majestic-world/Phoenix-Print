@@ -1,7 +1,8 @@
-use std::ptr::{null, null_mut};
+use std::ptr::{null, without_provenance};
 use windows_sys::{
     Win32::{
         Foundation::*,
+        System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::w,
@@ -21,30 +22,17 @@ fn text<const N: usize>(field: &mut [u16; N], s: &str) {
     }
 }
 
-fn icon() -> HICON {
-    let mut pixels = [0u32; 32 * 32];
-    let mut mask = [0xffu8; 128];
-    for y in 2usize..30 {
-        for x in 2usize..30 {
-            let dx = x.min(31 - x);
-            let dy = y.min(31 - y);
-            let frame = (dx < 5 && dy <= 11) || (dy < 5 && dx <= 11);
-            let spark = dx + dy >= 24;
-            if frame || spark {
-                pixels[(31 - y) * 32 + x] = if frame { 0xffff713d } else { 0xffffbc58 };
-                mask[(31 - y) * 4 + x / 8] &= !(0x80 >> (x % 8));
-            }
-        }
-    }
+// Load the closest native resolution from the executable's icon group.
+// The caller owns this handle, so the tray and preview can use different sizes.
+pub fn icon(size: i32) -> HICON {
     unsafe {
-        CreateIcon(
-            null_mut(),
-            32,
-            32,
-            1,
-            32,
-            mask.as_ptr(),
-            pixels.as_ptr().cast(),
+        LoadImageW(
+            GetModuleHandleW(null()),
+            without_provenance(1),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
         )
     }
 }
@@ -52,12 +40,16 @@ fn icon() -> HICON {
 pub struct Tray(NOTIFYICONDATAW);
 impl Tray {
     pub fn new(hwnd: HWND) -> Option<Self> {
+        let icon = icon(unsafe { GetSystemMetrics(SM_CXSMICON) });
+        if icon.is_null() {
+            return None;
+        }
         let mut tray = Self(NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uCallbackMessage: EVENT,
-            hIcon: icon(),
+            hIcon: icon,
             ..Default::default()
         });
         text(&mut tray.0.szTip, "Phoenix Print");
@@ -82,9 +74,6 @@ impl Tray {
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &self.0);
         }
-    }
-    pub fn icon(&self) -> HICON {
-        self.0.hIcon
     }
     pub fn menu(&self, has_image: bool) -> i32 {
         unsafe {
