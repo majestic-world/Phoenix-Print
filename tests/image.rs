@@ -103,6 +103,44 @@ fn drag_at_desktop_boundary_keeps_one_pixel_and_is_reversible() {
 }
 
 #[test]
+fn dense_bottom_shadow_follows_the_curve_without_clipping_the_border() {
+    let bounds = Rect::new(0, 0, 32, 32);
+    let mut data = [0, 0, 0, 255].repeat(32 * 32);
+    // Alpha samples from the bottom of a restored Windows 11 window.
+    let rows = [
+        [92, 96, 100, 103, 116, 138, 153, 166, 173],
+        [94, 98, 101, 132, 169, 212, 229, 246, 255],
+        [95, 99, 146, 192, 242, 255, 255, 255, 255],
+        [97, 129, 191, 255, 255, 255, 255, 255, 255],
+        [108, 166, 242, 255, 255, 255, 255, 255, 255],
+        [130, 209, 255, 255, 255, 255, 255, 255, 255],
+        [143, 227, 255, 255, 255, 255, 255, 255, 255],
+        [157, 245, 255, 255, 255, 255, 255, 255, 255],
+        [163, 255, 255, 255, 255, 255, 255, 255, 255],
+    ];
+    let index = |x: usize, y: usize| ((31 - y) * 32 + x) * 4 + 3;
+    for (y, row) in rows.iter().enumerate() {
+        for (x, &alpha) in row.iter().enumerate() {
+            data[index(x, y)] = alpha;
+            data[index(31 - x, y)] = alpha;
+        }
+    }
+    let frame = Surface::new(&data, 128, bounds)
+        .crop(bounds, Shape::Rounded { dip: 8, dpi: 96 })
+        .unwrap();
+    let png = decoded(&frame);
+    for x in [0usize, 31] {
+        let alpha = |dx: usize, y| png[index(x.abs_diff(dx), y)];
+        for (dx, dy) in [(0, 0), (3, 0), (0, 3), (1, 1), (2, 1), (1, 2)] {
+            assert_eq!(alpha(dx, dy), 0);
+        }
+        assert!((1..116).contains(&alpha(4, 0)));
+        assert!((1..108).contains(&alpha(0, 4)));
+        assert_eq!((alpha(8, 0), alpha(0, 8), alpha(3, 3)), (173, 163, 255));
+    }
+}
+
+#[test]
 fn residual_corner_shadows_receive_a_dpi_scaled_curve() {
     let bounds = Rect::new(0, 0, 40, 40);
     let mut data = [20, 45, 200, 255].repeat(1600);

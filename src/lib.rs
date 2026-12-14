@@ -153,16 +153,26 @@ impl Frame {
                 let row = if bottom { h - 1 - y } else { y };
                 (row * w + col) * 4
             };
-            // A DWM preference alone cannot establish the silhouette. Require a
-            // faint fringe on both axes (under 1/4 of the inner opacity).
-            // Stronger translucent surfaces are ambiguous: preserve their alpha.
             let alpha = |x, y| self.rgba[index(x, y) + 3];
-            if size < 2 || alpha(0, 0) == 0 {
+            let corner = alpha(0, 0);
+            if size < 2 || matches!(corner, 0 | 255) {
                 continue;
             }
-            let fringe = alpha(0, 0).max(alpha(1, 0)).max(alpha(0, 1));
-            if fringe >= alpha(size, size) / 4 || alpha(size, 0).max(alpha(0, size)) <= fringe {
+            let fringe = corner.max(alpha(1, 0)).max(alpha(0, 1));
+            let inner = alpha(size, size);
+            let horizontal = alpha(size, 0);
+            let vertical = alpha(0, size);
+            if fringe >= inner || fringe >= horizontal.max(vertical) {
                 continue;
+            }
+            // DWM's shadow is stronger below the window. For a dense fringe,
+            // require a gradual rise along BOTH edges, not a translucent
+            // rectangular patch with an abrupt step to the window's opacity.
+            if fringe >= inner / 4 {
+                let rises = |mid, end| corner < mid && mid < end && end < inner;
+                if !rises(alpha(size / 2, 0), horizontal) || !rises(alpha(0, size / 2), vertical) {
+                    continue;
+                }
             }
             for y in 0..size {
                 for x in 0..size {

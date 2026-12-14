@@ -383,26 +383,22 @@ fn capture_windows(
             );
             let mid = (h / 2 * w + w / 2) as usize * 4;
             assert_eq!(&rgba[mid..mid + 4], &[0, 0, 0, 255]);
-            for index in [0, w - 1, w * (h - 1), w * h - 1] {
-                assert_eq!(
-                    rgba[index as usize * 4 + 3],
-                    0,
-                    "alfa no canto {index}; topo: {:?}",
-                    rgba[..64]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|p| p[3])
-                        .collect::<Vec<_>>()
-                );
+            for y in [0, h - 1] {
+                for right in [false, true] {
+                    let alpha = |offset: u32| {
+                        let x = if right { w - 1 - offset } else { offset };
+                        rgba[(y * w + x) as usize * 4 + 3]
+                    };
+                    assert!(
+                        (0..4).all(|i| alpha(i) == 0),
+                        "sombra no canto: y={y}, direita={right}"
+                    );
+                    assert!(
+                        (4..w / 2).any(|i| (1..255).contains(&alpha(i))),
+                        "borda sem suavização: y={y}, direita={right}"
+                    );
+                }
             }
-            assert!(
-                rgba[..w as usize * 4]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|p| (1..255).contains(&p[3]))
-            );
             let corners = rgba[..40].to_vec();
             if let Some(previous) = first {
                 assert_eq!(corners, previous);
