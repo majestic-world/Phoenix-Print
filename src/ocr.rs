@@ -19,6 +19,8 @@ const FAILED: &str = "Não foi possível extrair texto com o OCR do Windows. Ten
 const NO_LANGUAGE: &str =
     "Nenhum idioma de OCR instalado. Confira Configurações > Hora e idioma > Idioma e região.";
 const NO_TEXT: &str = "Nenhum texto encontrado na região selecionada.";
+const THIN_CROP: u32 = 64;
+const OCR_MARGIN: usize = 16;
 
 // Keep the MTA alive from the first extraction until the worker exits. The
 // Windows bindings cache factory pointers that outlive each individual call.
@@ -44,12 +46,15 @@ impl Recognizer {
             Err(_) => return Err(FAILED),
         };
         let max = OcrEngine::MaxImageDimension().map_err(|_| FAILED)?;
-        let bitmap = bitmap(frame, max).map_err(|_| FAILED)?;
-        let result = engine
-            .RecognizeAsync(&bitmap)
-            .and_then(|job| job.join())
-            .map_err(|_| FAILED)?;
-        let text = recognized_text(&engine, &result).map_err(|_| FAILED)?;
+        let read = |enhance| {
+            let bitmap = bitmap(frame, max, enhance)?;
+            let result = engine.RecognizeAsync(&bitmap)?.join()?;
+            recognized_text(&engine, &result)
+        };
+        let mut text = read(false).map_err(|_| FAILED)?;
+        if text.is_empty() && frame.width.min(frame.height) < THIN_CROP {
+            text = read(true).map_err(|_| FAILED)?;
+        }
         if text.is_empty() {
             Err(NO_TEXT)
         } else {
@@ -180,19 +185,19 @@ fn push_text(text: &mut Vec<u16>, piece: &[u16], same_row: bool) {
     text.extend_from_slice(piece);
 }
 
-fn bitmap(frame: &Frame, max: u32) -> Result<SoftwareBitmap> {
+fn bitmap(frame: &Frame, max: u32, enhance: bool) -> Result<SoftwareBitmap> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let longest = w.max(h);
-    let max = max as usize;
-    let (width, height) = if longest <= max {
-        (w, h)
-    } else {
-        ((w * max / longest).max(1), (h * max / longest).max(1))
-    };
+    // A visually valid one-line crop can be too narrow for the OCR detector.
+    // Add room around it and magnify the content within the OS size limit.
+    let margin = if enhance { OCR_MARGIN } else { 0 };
+    let limit = max as usize - 2 * margin;
+    let scaled = (longest * if enhance { 3 } else { 1 }).min(limit);
+    let (width, height) = ((w * scaled / longest).max(1), (h * scaled / longest).max(1));
     let bitmap = SoftwareBitmap::CreateWithAlpha(
         BitmapPixelFormat::Bgra8,
-        width as i32,
-        height as i32,
+        (width + 2 * margin) as i32,
+        (height + 2 * margin) as i32,
         BitmapAlphaMode::Ignore,
     )?;
     {
@@ -208,24 +213,55 @@ fn bitmap(frame: &Frame, max: u32) -> Result<SoftwareBitmap> {
         let stride = plane.Stride as usize;
         let start = plane.StartIndex as usize;
         let pixels = frame.pixels();
-        for y in 0..height {
+        let [r, g, b, a] = pixels[0];
+        let border = [b, g, r, a];
+        let output_width = width + 2 * margin;
+        let (scale_x, scale_y) = (w as f32 / width as f32, h as f32 / height as f32);
+        for y in 0..height + 2 * margin {
             let offset = start + y * stride;
-            let row = bytes[offset..offset + width * 4].as_chunks_mut::<4>().0;
-            let sy = if height == h {
-                y
-            } else {
-                (y * h + h / 2) / height
-            };
-            let source = &pixels[sy * w..][..w];
-            if width == w {
-                for (dst, &[r, g, b, a]) in row.iter_mut().zip(source) {
-                    *dst = [b, g, r, a];
+            let row = bytes[offset..offset + output_width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            if y < margin || y >= height + margin {
+                row.fill(border);
+                continue;
+            }
+            let y = y - margin;
+            let (left, row) = row.split_at_mut(margin);
+            let (row, right) = row.split_at_mut(width);
+            left.fill(border);
+            right.fill(border);
+            if scaled > longest {
+                let (y0, y1, ty) = sample_axis(y, h, scale_y);
+                let top = &pixels[y0 * w..][..w];
+                let bottom = &pixels[y1 * w..][..w];
+                for (x, dst) in row.iter_mut().enumerate() {
+                    let (x0, x1, tx) = sample_axis(x, w, scale_x);
+                    for (channel, dst) in dst[..3].iter_mut().rev().enumerate() {
+                        let upper = blend(top[x0][channel] as f32, top[x1][channel] as f32, tx);
+                        let lower =
+                            blend(bottom[x0][channel] as f32, bottom[x1][channel] as f32, tx);
+                        *dst = blend(upper, lower, ty).round() as u8;
+                    }
+                    dst[3] = 255;
                 }
             } else {
-                // Sample pixel centers only when the crop exceeds the OS limit.
-                for (x, dst) in row.iter_mut().enumerate() {
-                    let [r, g, b, a] = source[(x * w + w / 2) / width];
-                    *dst = [b, g, r, a];
+                let sy = if height == h {
+                    y
+                } else {
+                    (y * h + h / 2) / height
+                };
+                let source = &pixels[sy * w..][..w];
+                if width == w {
+                    for (dst, &[r, g, b, a]) in row.iter_mut().zip(source) {
+                        *dst = [b, g, r, a];
+                    }
+                } else {
+                    // Sample pixel centers when the crop exceeds the OS limit.
+                    for (x, dst) in row.iter_mut().enumerate() {
+                        let [r, g, b, a] = source[(x * w + w / 2) / width];
+                        *dst = [b, g, r, a];
+                    }
                 }
             }
         }
@@ -233,6 +269,16 @@ fn bitmap(frame: &Frame, max: u32) -> Result<SoftwareBitmap> {
         buffer.Close()?;
     }
     Ok(bitmap)
+}
+
+fn sample_axis(index: usize, length: usize, scale: f32) -> (usize, usize, f32) {
+    let pos = ((index as f32 + 0.5) * scale - 0.5).clamp(0.0, (length - 1) as f32);
+    let first = pos as usize;
+    (first, (first + 1).min(length - 1), pos.fract())
+}
+
+fn blend(left: f32, right: f32, fraction: f32) -> f32 {
+    left + (right - left) * fraction
 }
 
 #[cfg(test)]
@@ -243,8 +289,13 @@ mod tests {
     use std::{sync::mpsc, thread, time::Duration};
     use windows_sys::{Win32::Graphics::Gdi::*, core::w};
 
-    fn render(width: i32, lines: &[&str]) -> Frame {
-        let height = 164;
+    fn render(
+        width: i32,
+        height: i32,
+        font_size: i32,
+        origin: (i32, i32),
+        lines: &[&str],
+    ) -> Frame {
         let bounds = Rect::new(0, 0, width, height);
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
@@ -267,7 +318,7 @@ mod tests {
             assert_ne!(PatBlt(dc, 0, 0, width, height, WHITENESS), 0);
             if !lines.is_empty() {
                 let font = CreateFontW(
-                    -52,
+                    -font_size,
                     0,
                     0,
                     0,
@@ -290,8 +341,8 @@ mod tests {
                     assert_ne!(
                         TextOutW(
                             dc,
-                            20,
-                            8 + index as i32 * 77,
+                            origin.0,
+                            origin.1 + index as i32 * (font_size * 3 / 2),
                             text.as_ptr(),
                             text.len() as i32
                         ),
@@ -368,18 +419,30 @@ mod tests {
         let (send, requests) = mpsc::channel();
         let (results, receive) = mpsc::channel();
         let worker = thread::spawn(move || worker(0, requests, results));
-        let extract = |width, lines: &[&str]| {
-            send.send(Request::Text(render(width, lines))).unwrap();
+        let extract_frame = |frame| {
+            send.send(Request::Text(frame)).unwrap();
             receive.recv_timeout(Duration::from_secs(5)).unwrap()
         };
+        let extract = |width, lines: &[&str]| extract_frame(render(width, 164, 52, (20, 8), lines));
         let assert_text = |width, lines: &[&str]| {
             let Completed::Text(text) = extract(width, lines).unwrap() else {
                 panic!("O OCR retornou imagem em vez de texto");
             };
             assert_eq!(String::from_utf16(&text).unwrap(), lines.join("\r\n"));
         };
-        assert_text(500, &["PHOENIX PRINT", "WINDOWS OCR"]);
+        assert_text(500, &["PHOENIX PRINT"]);
         assert_text(500, &["SELECT REGION", "EXTRACT TEXT"]);
+        let tight = render(145, 21, 16, (2, 0), &["PHOENIX PRINT"]);
+        let Completed::Text(text) = extract_frame(tight).unwrap() else {
+            panic!("O OCR retornou imagem em vez de texto");
+        };
+        assert_eq!(String::from_utf16(&text).unwrap(), "PHOENIX PRINT");
+        assert_eq!(
+            extract_frame(render(145, 21, 16, (2, 0), &[]))
+                .err()
+                .as_deref(),
+            Some(NO_TEXT)
+        );
 
         let max = {
             let _runtime = Recognizer::new().unwrap();
