@@ -1,17 +1,18 @@
 use phoenix_print::Frame;
 use std::{marker::PhantomData, ptr::null_mut, slice};
 use windows::{
+    Globalization::LanguageLayoutDirection,
     Graphics::Imaging::{
         BitmapAlphaMode, BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap,
     },
-    Media::Ocr::OcrEngine,
+    Media::Ocr::{OcrEngine, OcrLine, OcrResult},
     Win32::{
         Foundation::S_OK,
         System::WinRT::{
             IMemoryBufferByteAccess, RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize,
         },
     },
-    core::{Interface, Result},
+    core::{HSTRING, Interface, Result},
 };
 
 const FAILED: &str = "Não foi possível extrair texto com o OCR do Windows. Tente novamente.";
@@ -48,20 +49,7 @@ impl Recognizer {
             .RecognizeAsync(&bitmap)
             .and_then(|job| job.join())
             .map_err(|_| FAILED)?;
-        let lines = result.Lines().map_err(|_| FAILED)?;
-        let mut text = Vec::new();
-        for index in 0..lines.Size().map_err(|_| FAILED)? {
-            let line = lines
-                .GetAt(index)
-                .and_then(|line| line.Text())
-                .map_err(|_| FAILED)?;
-            if !line.is_empty() {
-                if !text.is_empty() {
-                    text.extend([b'\r' as u16, b'\n' as u16]);
-                }
-                text.extend_from_slice(&line);
-            }
-        }
+        let text = recognized_text(&engine, &result).map_err(|_| FAILED)?;
         if text.is_empty() {
             Err(NO_TEXT)
         } else {
@@ -74,6 +62,122 @@ impl Drop for Recognizer {
     fn drop(&mut self) {
         unsafe { RoUninitialize() };
     }
+}
+
+fn recognized_text(engine: &OcrEngine, result: &OcrResult) -> Result<Vec<u16>> {
+    let lines = result.Lines()?;
+    let count = lines.Size()?;
+    let direction = if count > 1 {
+        engine.RecognizerLanguage()?.LayoutDirection()?
+    } else {
+        // No reordering is needed for a single fragment.
+        return if count == 0 {
+            Ok(Vec::new())
+        } else {
+            Ok(lines.GetAt(0)?.Text()?.to_vec())
+        };
+    };
+    let horizontal = matches!(
+        direction,
+        LanguageLayoutDirection::Ltr | LanguageLayoutDirection::Rtl
+    );
+    let mut fragments = if horizontal {
+        Vec::with_capacity(count as usize)
+    } else {
+        Vec::new()
+    };
+    let mut text = Vec::new();
+    for i in 0..count {
+        let line = lines.GetAt(i)?;
+        let piece = line.Text()?;
+        if !piece.is_empty() {
+            if horizontal {
+                fragments.push(Fragment::new(line, piece)?);
+            } else {
+                push_text(&mut text, &piece, false);
+            }
+        }
+    }
+    if horizontal {
+        append_rows(
+            &mut fragments,
+            direction == LanguageLayoutDirection::Rtl,
+            &mut text,
+        );
+    }
+    Ok(text)
+}
+
+struct Fragment {
+    text: HSTRING,
+    left: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl Fragment {
+    fn new(line: OcrLine, text: HSTRING) -> Result<Self> {
+        let words = line.Words()?;
+        let first = words.GetAt(0)?.BoundingRect()?;
+        let mut fragment = Self {
+            text,
+            left: first.X,
+            top: first.Y,
+            bottom: first.Y + first.Height,
+        };
+        for i in 1..words.Size()? {
+            let word = words.GetAt(i)?.BoundingRect()?;
+            fragment.left = fragment.left.min(word.X);
+            fragment.top = fragment.top.min(word.Y);
+            fragment.bottom = fragment.bottom.max(word.Y + word.Height);
+        }
+        Ok(fragment)
+    }
+
+    fn center(&self) -> f32 {
+        self.top.midpoint(self.bottom)
+    }
+
+    fn same_row(&self, other: &Self) -> bool {
+        let overlap = self.bottom.min(other.bottom) - self.top.max(other.top);
+        let shorter = (self.bottom - self.top).min(other.bottom - other.top);
+        overlap > 0.0 && overlap >= shorter * 0.5
+    }
+}
+
+fn append_rows(mut fragments: &mut [Fragment], rtl: bool, text: &mut Vec<u16>) {
+    // OCR can return screen text in column order. Group by vertical overlap
+    // with the first fragment of each row, so overlap cannot chain across rows.
+    fragments.sort_unstable_by(|a, b| a.center().total_cmp(&b.center()));
+    while let Some((first, rest)) = fragments.split_first() {
+        let end = 1 + rest
+            .iter()
+            .take_while(|fragment| first.same_row(fragment))
+            .count();
+        let (row, rest) = fragments.split_at_mut(end);
+        row.sort_unstable_by(|a, b| {
+            if rtl {
+                b.left.total_cmp(&a.left)
+            } else {
+                a.left.total_cmp(&b.left)
+            }
+        });
+        for (i, fragment) in row.iter().enumerate() {
+            push_text(text, &fragment.text, i != 0);
+        }
+        fragments = rest;
+    }
+}
+
+fn push_text(text: &mut Vec<u16>, piece: &[u16], same_row: bool) {
+    if !text.is_empty() {
+        if same_row {
+            text.push(b' ' as u16);
+        } else {
+            text.extend([b'\r' as u16, b'\n' as u16]);
+        }
+    }
+    text.extend_from_slice(piece);
 }
 
 fn bitmap(frame: &Frame, max: u32) -> Result<SoftwareBitmap> {
@@ -211,6 +315,51 @@ mod tests {
             DeleteDC(dc);
             frame
         }
+    }
+
+    #[test]
+    fn reads_column_order_ocr_as_visual_rows() {
+        let fragment = |text, left, top, bottom| Fragment {
+            text: HSTRING::from(text),
+            left,
+            top,
+            bottom,
+        };
+        let mut fragments = [
+            fragment("Checking", 42.0, 50.0, 63.0),
+            fragment("Checking", 42.0, 70.0, 83.0),
+            fragment("Finished", 42.0, 90.0, 100.0),
+            fragment("typenum v1.20.1", 116.0, 50.0, 60.0),
+            fragment("itoa v1.0.19", 117.0, 71.0, 83.0),
+            fragment("in 1s", 180.0, 88.0, 101.0),
+        ];
+        let mut text = Vec::new();
+        append_rows(&mut fragments, false, &mut text);
+        assert_eq!(
+            String::from_utf16(&text).unwrap(),
+            "Checking typenum v1.20.1\r\nChecking itoa v1.0.19\r\nFinished in 1s"
+        );
+    }
+
+    #[test]
+    fn orders_fragments_right_to_left_when_required() {
+        let mut fragments = [
+            Fragment {
+                text: HSTRING::from("עולם"),
+                left: 10.0,
+                top: 1.0,
+                bottom: 11.0,
+            },
+            Fragment {
+                text: HSTRING::from("שלום"),
+                left: 40.0,
+                top: 1.0,
+                bottom: 11.0,
+            },
+        ];
+        let mut text = Vec::new();
+        append_rows(&mut fragments, true, &mut text);
+        assert_eq!(String::from_utf16(&text).unwrap(), "שלום עולם");
     }
 
     #[test]
