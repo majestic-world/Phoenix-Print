@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod keys;
+mod ocr;
 mod output;
 mod overlay;
 mod preferences;
@@ -9,7 +10,7 @@ mod tray;
 mod update;
 mod window;
 
-use overlay::preview::Preview;
+use overlay::{Mode, preview::Preview};
 use phoenix_print::Frame;
 use preferences::PREFERENCES;
 use startup::STARTUP;
@@ -101,6 +102,7 @@ unsafe extern "system" fn focus(
 enum Request {
     Window(Option<Target>),
     Region(Frame),
+    Text(Frame),
 }
 
 fn submit(
@@ -118,7 +120,10 @@ fn submit(
     let request = match action {
         keys::Action::Window(target) => Some(Request::Window(target)),
         keys::Action::Region => match overlay::capture(tray) {
-            Ok(image) => image.map(Request::Region),
+            Ok(selection) => selection.map(|(mode, frame)| match mode {
+                Mode::Print => Request::Region(frame),
+                Mode::Text => Request::Text(frame),
+            }),
             Err(err) => {
                 tray.error(err);
                 None
@@ -140,12 +145,18 @@ struct Capture {
     saved: Result<PathBuf, output::Failure>,
 }
 
+enum Completed {
+    Image(Capture),
+    Text(Vec<u16>),
+}
+
 fn worker(
     owner: isize,
     requests: mpsc::Receiver<Request>,
-    results: mpsc::Sender<Result<Capture, String>>,
+    results: mpsc::Sender<Result<Completed, String>>,
 ) {
     let mut graphics = None;
+    let mut recognizer = None;
     loop {
         // Keep the device warm only for a burst of captures. Once released,
         // wait indefinitely for user input rather than waking on a timer.
@@ -167,6 +178,13 @@ fn worker(
         let result = (|| {
             let frame = match request {
                 Request::Region(frame) => frame,
+                Request::Text(frame) => {
+                    let ocr = match &recognizer {
+                        Some(ocr) => ocr,
+                        None => recognizer.insert(ocr::Recognizer::new()?),
+                    };
+                    return Ok(Completed::Text(ocr.recognize(&frame)?));
+                }
                 Request::Window(target) => {
                     let target = target.ok_or("Nenhuma janela disponível.")?;
                     let device = match &mut graphics {
@@ -186,7 +204,7 @@ fn worker(
             };
             let png = frame.png().map_err(|_| "Falha ao gerar PNG.")?;
             let saved = output::autosave(&png);
-            Ok(Capture { frame, png, saved })
+            Ok(Completed::Image(Capture { frame, png, saved }))
         })();
         if results.send(result).is_err() {
             break;
@@ -236,7 +254,7 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
         // queue was full, any pending message also drains the channels.
         if let Ok(result) = receive.try_recv() {
             match result {
-                Ok(Capture { frame, png, saved }) => {
+                Ok(Completed::Image(Capture { frame, png, saved })) => {
                     let copied = output::copy(hwnd, &frame, &png);
                     last = Some(png);
                     // A visible preview must never block the next shortcut.
@@ -251,6 +269,13 @@ fn run(hwnd: HWND) -> Result<(), &'static str> {
                         }
                         (Ok(_), Ok(())) => {}
                     }
+                }
+                Ok(Completed::Text(text)) => {
+                    match output::copy_text(hwnd, &text) {
+                        Ok(()) => tray.info("Texto copiado para a área de transferência."),
+                        Err(err) => tray.error(err),
+                    }
+                    keys::finish();
                 }
                 Err(err) => {
                     eprintln!("{err}");

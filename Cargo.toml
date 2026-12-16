@@ -15,7 +15,8 @@ tempfile = "3.20"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 winreg = "0.56"
 windows = { version = "0.62", features = [
-    "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+    "Globalization", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+    "Graphics_Imaging", "Media_Ocr",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common",
     "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"
 ] }

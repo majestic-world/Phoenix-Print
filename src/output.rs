@@ -15,7 +15,10 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            Com::CoTaskMemFree, DataExchange::*, Memory::*, Ole::CF_DIBV5,
+            Com::CoTaskMemFree,
+            DataExchange::*,
+            Memory::*,
+            Ole::{CF_DIBV5, CF_UNICODETEXT},
             SystemInformation::GetLocalTime,
         },
         UI::{
@@ -33,12 +36,12 @@ impl ClipboardBlock {
         unsafe {
             let handle = GlobalAlloc(GMEM_MOVEABLE, len);
             if handle.is_null() {
-                return Err("Memória insuficiente para a imagem.");
+                return Err("Memória insuficiente para copiar o conteúdo.");
             }
             let block = Self(handle);
             let ptr = GlobalLock(handle);
             if ptr.is_null() {
-                return Err("Não foi possível preparar a imagem.");
+                return Err("Não foi possível preparar o conteúdo para copiar.");
             }
             fill(std::slice::from_raw_parts_mut(ptr.cast(), len));
             GlobalUnlock(handle);
@@ -47,7 +50,7 @@ impl ClipboardBlock {
     }
     fn publish(self, format: u32) -> Result<(), Failure> {
         if unsafe { SetClipboardData(format, self.0) }.is_null() {
-            return Err("Falha ao publicar imagem. Tente novamente.");
+            return Err("Não foi possível copiar o conteúdo. Tente novamente.");
         }
         forget(self); // Clipboard owns the movable block after a successful transfer.
         Ok(())
@@ -94,17 +97,35 @@ fn dib(image: &Frame) -> Result<ClipboardBlock, Failure> {
 pub fn copy(owner: HWND, image: &Frame, png: &[u8]) -> Result<(), Failure> {
     let encoded = ClipboardBlock::new(png.len(), |buf| buf.copy_from_slice(png))?;
     let bitmap = dib(image)?;
-    unsafe {
-        let format = RegisterClipboardFormatW(w!("PNG"));
-        if format == 0 {
-            return Err("Formato PNG indisponível.");
+    let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    if format == 0 {
+        return Err("Formato PNG indisponível.");
+    }
+    with_clipboard(owner, || {
+        encoded
+            .publish(format)
+            .and_then(|_| bitmap.publish(CF_DIBV5 as u32))
+    })
+}
+
+pub fn copy_text(owner: HWND, text: &[u16]) -> Result<(), Failure> {
+    let block = ClipboardBlock::new(size_of_val(text) + size_of::<u16>(), |buf| {
+        let (units, _) = buf.as_chunks_mut::<2>();
+        let (end, content) = units.split_last_mut().unwrap();
+        for (dst, &unit) in content.iter_mut().zip(text) {
+            *dst = unit.to_le_bytes();
         }
+        *end = [0; 2];
+    })?;
+    with_clipboard(owner, || block.publish(CF_UNICODETEXT as u32))
+}
+
+fn with_clipboard(owner: HWND, write: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
+    unsafe {
         for attempt in 0..6 {
             if OpenClipboard(owner) != 0 {
                 let result = if EmptyClipboard() != 0 {
-                    encoded
-                        .publish(format)
-                        .and_then(|_| bitmap.publish(CF_DIBV5 as u32))
+                    write()
                 } else {
                     Err("Falha ao preparar a área de transferência.")
                 };

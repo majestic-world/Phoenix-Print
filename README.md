@@ -9,10 +9,12 @@
   <img src="https://img.shields.io/badge/Linguagem-Rust-B86C40" alt="Linguagem: Rust">
 </p>
 
-- **Print Screen** — arraste para capturar uma região da tela.
+- **Print Screen** — escolha **Print** (padrão) ou **Extrair texto** na barra e arraste para selecionar uma região. A barra some ao iniciar o arrasto. Pressione **Esc** para cancelar.
 - **Alt + Print Screen** — capture a janela em foco.
 
-Cada captura vai para a área de transferência e é salva em PNG na pasta **Capturas de Tela**. Clique na prévia para abrir o arquivo.
+Cada captura de imagem vai para a área de transferência e é salva em PNG na pasta **Capturas de Tela**. Clique na prévia para abrir o arquivo.
+
+**Extrair texto** usa o OCR do Windows no próprio computador e copia o texto reconhecido, sem salvar uma imagem. O reconhecimento usa os idiomas de OCR instalados no Windows. Se precisar de outro idioma, confira **Configurações > Hora e idioma > Idioma e região**.
 
 Na bandeja, você pode desativar as prévias, ativar **Iniciar com o Windows** ou **Verificar atualizações**. Se houver uma versão estável mais nova, o Phoenix Print baixa o instalador do GitHub e pede confirmação antes de abri-lo.
 

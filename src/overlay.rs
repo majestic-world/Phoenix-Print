@@ -1,4 +1,5 @@
 pub mod preview;
+mod toolbar;
 
 use phoenix_print::{Frame, Rect, Shape, Surface};
 use std::{
@@ -6,6 +7,7 @@ use std::{
     slice,
     sync::atomic::{AtomicIsize, Ordering},
 };
+use toolbar::Toolbar;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -19,6 +21,12 @@ use windows_sys::{
 const CANCEL: u32 = WM_APP + 10;
 const CHECK_FOCUS: u32 = WM_APP + 11;
 static ACTIVE_OVERLAY: AtomicIsize = AtomicIsize::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Print,
+    Text,
+}
 
 pub fn foreground_changed(hwnd: HWND) {
     // The non-activating overlay must release its temporary Escape binding
@@ -40,6 +48,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 0
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as _,
+            WM_SETCURSOR => 1, // The selection loop sets the cursor for each hit target.
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
     }
@@ -181,6 +190,9 @@ struct Overlay {
     bounds: Rect,
     font: HFONT,
     outline: HPEN,
+    toolbar: Toolbar,
+    cross: HCURSOR,
+    arrow: HCURSOR,
 }
 impl Drop for Overlay {
     fn drop(&mut self) {
@@ -201,6 +213,7 @@ impl Overlay {
     fn open() -> Result<Self, &'static str> {
         let bounds = desktop();
         let screen = Bitmap::freeze(bounds)?;
+        let toolbar = Toolbar::new(bounds)?;
         unsafe {
             let canvas = Bitmap::new(
                 screen.dc,
@@ -276,12 +289,15 @@ impl Overlay {
                 bounds,
                 font,
                 outline,
+                toolbar,
+                cross: class.hCursor,
+                arrow: LoadCursorW(null_mut(), IDC_ARROW),
             };
             if outline.is_null() {
                 return Err(ERROR);
             }
             // Publish the first complete frame before making the popup visible.
-            overlay.paint(None)?;
+            overlay.paint(None, Some(Mode::Print))?;
             // A tray app does not necessarily have foreground activation rights.
             // Allow Esc before the first click without taking focus from the target.
             if RegisterHotKey(hwnd, VK_ESCAPE as i32, MOD_NOREPEAT, VK_ESCAPE as u32) != 0 {
@@ -295,12 +311,21 @@ impl Overlay {
                 }
             }
             ACTIVE_OVERLAY.store(hwnd as isize, Ordering::Relaxed);
-            SetCursor(class.hCursor);
+            let mut cursor = POINT::default();
+            GetCursorPos(&mut cursor);
+            let over_toolbar = overlay
+                .toolbar
+                .contains((cursor.x - bounds.left, cursor.y - bounds.top));
+            overlay.set_cursor(over_toolbar);
             Ok(overlay)
         }
     }
 
-    fn paint(&self, area: Option<Rect>) -> Result<(), &'static str> {
+    fn set_cursor(&self, over_toolbar: bool) {
+        unsafe { SetCursor(if over_toolbar { self.arrow } else { self.cross }) };
+    }
+
+    fn paint(&self, area: Option<Rect>, mode: Option<Mode>) -> Result<(), &'static str> {
         unsafe {
             // Never clear the visible surface. The compositor keeps showing
             // the previous frame while the next selection is being composed.
@@ -379,13 +404,18 @@ impl Overlay {
                 TextOutW(dc, x + 10, y + 6, text.as_ptr(), text.len() as i32);
                 SelectObject(dc, previous);
             }
+            if let Some(mode) = mode {
+                self.toolbar.paint(dc, mode);
+            }
             self.canvas.present(self.hwnd, w, h)
         }
     }
 
-    fn select(&self, tray: &mut crate::tray::Tray) -> Result<Option<Rect>, &'static str> {
+    fn select(&self, tray: &mut crate::tray::Tray) -> Result<Option<(Mode, Rect)>, &'static str> {
         let mut start = None;
         let mut area = None;
+        let mut mode = Mode::Print;
+        let mut pressed = None;
         let mut msg = MSG::default();
         let extent = Rect::new(0, 0, self.bounds.width(), self.bounds.height());
         unsafe {
@@ -423,18 +453,36 @@ impl Overlay {
                             }
                             continue;
                         }
+                        WM_LBUTTONDOWN if self.toolbar.contains(point) => {
+                            pressed = self.toolbar.hit(point);
+                        }
                         WM_LBUTTONDOWN => {
                             SetCapture(self.hwnd);
                             start = Some(point);
+                            self.set_cursor(false);
+                            self.paint(None, None)?;
                         }
-                        WM_MOUSEMOVE | WM_LBUTTONUP if start.is_some() => {
-                            let next = extent.drag(start.unwrap(), point);
-                            if msg.message == WM_LBUTTONUP {
-                                return Ok(next);
+                        WM_LBUTTONUP => {
+                            if let Some(origin) = start {
+                                return Ok(extent.drag(origin, point).map(|rect| (mode, rect)));
                             }
-                            if next != area {
-                                self.paint(next)?;
-                                area = next;
+                            if let Some(next) = pressed.take()
+                                && self.toolbar.hit(point) == Some(next)
+                                && next != mode
+                            {
+                                mode = next;
+                                self.paint(None, Some(mode))?;
+                            }
+                        }
+                        WM_MOUSEMOVE => {
+                            if let Some(origin) = start {
+                                let next = extent.drag(origin, point);
+                                if next != area {
+                                    self.paint(next, None)?;
+                                    area = next;
+                                }
+                            } else {
+                                self.set_cursor(self.toolbar.contains(point));
                             }
                         }
                         _ => {}
@@ -446,9 +494,9 @@ impl Overlay {
     }
 }
 
-pub fn capture(tray: &mut crate::tray::Tray) -> Result<Option<Frame>, &'static str> {
+pub fn capture(tray: &mut crate::tray::Tray) -> Result<Option<(Mode, Frame)>, &'static str> {
     let overlay = Overlay::open()?;
-    let Some(area) = overlay.select(tray)? else {
+    let Some((mode, area)) = overlay.select(tray)? else {
         return Ok(None);
     };
     if desktop() != overlay.bounds {
@@ -457,5 +505,5 @@ pub fn capture(tray: &mut crate::tray::Tray) -> Result<Option<Frame>, &'static s
     unsafe {
         ShowWindow(overlay.hwnd, SW_HIDE);
     }
-    overlay.screen.crop(area).map(Some)
+    overlay.screen.crop(area).map(|frame| Some((mode, frame)))
 }

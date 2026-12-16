@@ -69,11 +69,17 @@ impl Tray {
             }
         }
     }
-    pub fn error(&mut self, error: &str) {
+    pub fn error(&mut self, message: &str) {
+        self.notify(message, NIIF_WARNING);
+    }
+    pub fn info(&mut self, message: &str) {
+        self.notify(message, NIIF_INFO);
+    }
+    fn notify(&mut self, message: &str, style: NOTIFY_ICON_INFOTIP_FLAGS) {
         self.0.uFlags = NIF_INFO;
-        self.0.dwInfoFlags = NIIF_WARNING;
+        self.0.dwInfoFlags = style;
         text(&mut self.0.szInfoTitle, "Phoenix Print");
-        text(&mut self.0.szInfo, error);
+        text(&mut self.0.szInfo, message);
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &self.0);
         }
