@@ -97,9 +97,14 @@ fn recognized_text(engine: &OcrEngine, result: &OcrResult) -> Result<Vec<u16>> {
         let piece = line.Text()?;
         if !piece.is_empty() {
             if horizontal {
-                fragments.push(Fragment::new(line, piece)?);
+                fragments.push(Fragment::new(
+                    line,
+                    piece,
+                    direction == LanguageLayoutDirection::Ltr,
+                )?);
             } else {
-                push_text(&mut text, &piece, false);
+                push_line_break(&mut text);
+                text.extend_from_slice(&piece);
             }
         }
     }
@@ -118,17 +123,27 @@ struct Fragment {
     left: f32,
     top: f32,
     bottom: f32,
+    glyph_width: Option<f32>,
 }
 
 impl Fragment {
-    fn new(line: OcrLine, text: HSTRING) -> Result<Self> {
+    fn new(line: OcrLine, text: HSTRING, measure_indent: bool) -> Result<Self> {
         let words = line.Words()?;
-        let first = words.GetAt(0)?.BoundingRect()?;
+        let first_word = words.GetAt(0)?;
+        let first = first_word.BoundingRect()?;
+        let glyph_width = if measure_indent {
+            let word = first_word.Text()?;
+            // Very short words and single punctuation marks give poor width estimates.
+            (word.len() >= 3 && first.Width > 0.0).then(|| first.Width / word.len() as f32)
+        } else {
+            None
+        };
         let mut fragment = Self {
             text,
             left: first.X,
             top: first.Y,
             bottom: first.Y + first.Height,
+            glyph_width,
         };
         for i in 1..words.Size()? {
             let word = words.GetAt(i)?.BoundingRect()?;
@@ -151,6 +166,22 @@ impl Fragment {
 }
 
 fn append_rows(mut fragments: &mut [Fragment], rtl: bool, text: &mut Vec<u16>) {
+    // Text positions are relative to the leftmost recognized fragment, not the
+    // crop edge: extra margin around a capture should not become indentation.
+    let indent = if rtl {
+        None
+    } else {
+        let (mut left, mut total, mut samples) = (f32::INFINITY, 0.0, 0);
+        for fragment in fragments.iter() {
+            left = left.min(fragment.left);
+            if let Some(width) = fragment.glyph_width {
+                total += width;
+                samples += 1;
+            }
+        }
+        (samples > 0).then(|| (left, total / samples as f32))
+    };
+
     // OCR can return screen text in column order. Group by vertical overlap
     // with the first fragment of each row, so overlap cannot chain across rows.
     fragments.sort_unstable_by(|a, b| a.center().total_cmp(&b.center()));
@@ -167,22 +198,25 @@ fn append_rows(mut fragments: &mut [Fragment], rtl: bool, text: &mut Vec<u16>) {
                 a.left.total_cmp(&b.left)
             }
         });
+        push_line_break(text);
+        if let Some((left, width)) = indent {
+            let spaces = ((row[0].left - left) / width).round() as usize;
+            text.resize(text.len() + spaces, b' ' as u16);
+        }
         for (i, fragment) in row.iter().enumerate() {
-            push_text(text, &fragment.text, i != 0);
+            if i != 0 {
+                text.push(b' ' as u16);
+            }
+            text.extend_from_slice(&fragment.text);
         }
         fragments = rest;
     }
 }
 
-fn push_text(text: &mut Vec<u16>, piece: &[u16], same_row: bool) {
+fn push_line_break(text: &mut Vec<u16>) {
     if !text.is_empty() {
-        if same_row {
-            text.push(b' ' as u16);
-        } else {
-            text.extend([b'\r' as u16, b'\n' as u16]);
-        }
+        text.extend([b'\r' as u16, b'\n' as u16]);
     }
-    text.extend_from_slice(piece);
 }
 
 fn bitmap(frame: &Frame, max: u32, enhance: bool) -> Result<SoftwareBitmap> {
@@ -375,11 +409,13 @@ mod tests {
             left,
             top,
             bottom,
+            glyph_width: Some(8.0),
         };
         let mut fragments = [
             fragment("Checking", 42.0, 50.0, 63.0),
             fragment("Checking", 42.0, 70.0, 83.0),
             fragment("Finished", 42.0, 90.0, 100.0),
+            fragment("PS>", 10.0, 110.0, 123.0),
             fragment("typenum v1.20.1", 116.0, 50.0, 60.0),
             fragment("itoa v1.0.19", 117.0, 71.0, 83.0),
             fragment("in 1s", 180.0, 88.0, 101.0),
@@ -388,7 +424,7 @@ mod tests {
         append_rows(&mut fragments, false, &mut text);
         assert_eq!(
             String::from_utf16(&text).unwrap(),
-            "Checking typenum v1.20.1\r\nChecking itoa v1.0.19\r\nFinished in 1s"
+            "    Checking typenum v1.20.1\r\n    Checking itoa v1.0.19\r\n    Finished in 1s\r\nPS>"
         );
     }
 
@@ -400,12 +436,14 @@ mod tests {
                 left: 10.0,
                 top: 1.0,
                 bottom: 11.0,
+                glyph_width: None,
             },
             Fragment {
                 text: HSTRING::from("שלום"),
                 left: 40.0,
                 top: 1.0,
                 bottom: 11.0,
+                glyph_width: None,
             },
         ];
         let mut text = Vec::new();
